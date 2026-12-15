@@ -1,0 +1,37 @@
+# --- credentials: never commit ---
+.env
+.env.*
+!.env.example
+servers/*/.env
+servers/*/.env.*
+!servers/*/.env.example
+*.pem
+*.key
+secrets/
+token_cache.json
+.kis_token*
+
+# --- per-server local data (other players' names, snapshots) ---
+servers/*/local/
+
+# --- logs (LOG_FILE and launchd output) ---
+logs/
+
+# --- python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- runtime ---
+*.log
+run/
+
+# --- os ---
+.DS_Store

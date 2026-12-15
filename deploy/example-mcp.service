@@ -1,0 +1,24 @@
+# Template. Do not install directly.
+# Run deploy/install.sh <server> to substitute the placeholders and enable it
+# as a systemd user service.
+
+[Unit]
+Description=__NAME__ (MCP server)
+
+[Service]
+Type=simple
+# Required: the server reads .env from its own directory.
+WorkingDirectory=__SERVER_DIR__
+# Console script from the workspace venv.
+ExecStart="__BIN__"
+Environment=PYTHONUNBUFFERED=1
+
+# Restart on abnormal exit, like the launchd template.
+Restart=on-failure
+RestartSec=10
+
+# Console output goes to the journal, which limits its own size:
+#   journalctl --user -u __NAME__
+
+[Install]
+WantedBy=default.target

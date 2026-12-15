@@ -1,0 +1,15 @@
+# Allowlist: only the code the image needs. No .env, local data, venv or caches.
+*
+!constraints.txt
+!packages/
+!servers/
+servers/*
+!servers/stocks/
+!servers/lostark/
+!scripts/
+**/.env
+**/.env.*
+**/local/
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info

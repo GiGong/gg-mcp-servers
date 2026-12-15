@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template. Do not install directly.
+  Run deploy/install.sh <server> to substitute the placeholders and load it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__</string>
+
+  <!-- Console script from the workspace venv. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BIN__</string>
+  </array>
+
+  <!-- Required: the server reads .env from its own directory. -->
+  <key>WorkingDirectory</key>
+  <string>__SERVER_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PYTHONUNBUFFERED</key>
+    <string>1</string>
+    <!-- The log goes to LOG_FILE, which rotates. launchd never trims the
+         console file below, so keep log lines out of it. -->
+    <key>LOG_CONSOLE</key>
+    <string>false</string>
+  </dict>
+
+  <!-- Start at login/boot, restart on abnormal exit. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- Console output, kept apart from LOG_FILE. With LOG_CONSOLE=false only
+       what bypasses logging lands here: a crash before logging starts (such
+       as a bad .env) and the traceback of a crash. -->
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/__NAME__.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/__NAME__.launchd.log</string>
+
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>
