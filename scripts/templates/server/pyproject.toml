@@ -9,7 +9,7 @@ dependencies = [
 ]
 
 [project.scripts]
-{{package}} = "{{module}}.__main__:main"
+"{{package}}" = "{{module}}.__main__:main"
 
 [tool.uv.sources]
 mcp-common = { workspace = true }
