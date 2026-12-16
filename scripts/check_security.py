@@ -16,6 +16,8 @@ Covered:
   - unauthenticated DCR flood            (disk growth, eviction of a live client)
   - repeated wrong passphrases           (must not lock out the owner)
   - login page framing protections       (clickjacking on a passphrase form)
+  - wrong passphrases sent in parallel   (the delay must still add up)
+  - guesses abandoned in the login queue, and a full queue
 """
 from __future__ import annotations
 import asyncio, base64, hashlib, secrets, sys, tempfile
@@ -25,7 +27,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx, uvicorn
 from fastmcp import FastMCP
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "localauth" / "src"))
-from localauth import PassphraseOAuthProvider
+from localauth import PassphraseOAuthProvider, passphrase_oauth
 
 PORT = 8811
 BASE = f"http://127.0.0.1:{PORT}"
@@ -168,7 +170,7 @@ async def probe():
                                  timeout=90)
         owner_wait = round(_t.monotonic() - s, 2)
         if legit_try.status_code in (302, 200) and owner_wait < 1.0:
-            rep(OK, "Owner is never locked out by an attacker's failures",
+            rep(OK, "Owner is not locked out by earlier failures",
                 f"wrong-guess delays {delays}s, owner succeeded in {owner_wait}s")
         else:
             rep(BAD, "Owner blocked after attacker failures",
@@ -178,7 +180,64 @@ async def probe():
         else:
             rep(BAD, "No backoff on wrong guesses", f"{delays}s")
 
-        # 8. token entropy
+        async def new_rid(client_id):
+            _, ch = pkce()
+            a = await h.get(f"{BASE}/authorize", params={
+                "response_type": "code", "client_id": client_id, "redirect_uri": legit,
+                "state": "x", "code_challenge": ch, "code_challenge_method": "S256"})
+            return parse_qs(urlparse(a.headers["location"]).query)["rid"][0]
+
+        async def guess(rid_, timeout=30):
+            try:
+                return await h.post(f"{BASE}/auth/login",
+                                    data={"rid": rid_, "passphrase": "wrong"}, timeout=timeout)
+            except httpx.TimeoutException:
+                return None
+
+        steps = passphrase_oauth._BACKOFF_STEPS
+        try:
+            # 8. parallel guesses: the delay must apply to each one in turn
+            passphrase_oauth._BACKOFF_STEPS = [0, 1, 1, 1, 1]
+            rid3 = await new_rid(cid)
+            s = _t.monotonic()
+            await asyncio.gather(*(guess(rid3) for _ in range(3)))
+            total = round(_t.monotonic() - s, 1)
+            if total >= 2.5:
+                rep(OK, "Parallel wrong guesses are checked one at a time",
+                    f"3 guesses with 1s delays took {total}s")
+            else:
+                rep(BAD, "Parallel wrong guesses share one delay", f"3 guesses took {total}s")
+
+            # 8b. guesses abandoned while queued are skipped, not served
+            rid4 = await new_rid(cid)
+            await asyncio.gather(*(guess(rid4, timeout=0.3) for _ in range(5)))
+            s = _t.monotonic()
+            owner = await h.post(f"{BASE}/auth/login", data={"rid": rid4, "passphrase": PASS},
+                                 timeout=30)
+            waited = round(_t.monotonic() - s, 1)
+            if owner.status_code == 302 and waited < 2.5:
+                rep(OK, "Abandoned guesses do not hold the owner up",
+                    f"5 dropped guesses, owner waited {waited}s")
+            else:
+                rep(BAD, "Abandoned guesses still delay the owner",
+                    f"HTTP {owner.status_code} after {waited}s")
+
+            # 8c. the login queue is bounded
+            passphrase_oauth._BACKOFF_STEPS = [0, 0.3]
+            rid5 = await new_rid(cid)
+            n = passphrase_oauth.MAX_LOGIN_QUEUE + 5
+            res = await asyncio.gather(*(guess(rid5) for _ in range(n)))
+            busy = sum(1 for r in res if r is not None and r.status_code == 429)
+            if busy >= 5:
+                rep(OK, "Login queue is bounded", f"{n} parallel guesses -> {busy} answered 429")
+            else:
+                rep(BAD, "Login queue unbounded", f"{n} parallel guesses -> {busy} answered 429")
+            # a correct passphrase resets the failure count for later checks
+            await h.post(f"{BASE}/auth/login", data={"rid": rid5, "passphrase": PASS})
+        finally:
+            passphrase_oauth._BACKOFF_STEPS = steps
+
+        # 10. token entropy
         rep(OK, "Token entropy", "secrets.token_urlsafe(32) = 256 bits; stored as HMAC-SHA256 digest")
 
 def main():

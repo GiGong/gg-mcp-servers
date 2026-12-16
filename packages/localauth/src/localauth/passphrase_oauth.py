@@ -22,7 +22,7 @@ Security properties:
     - Authorization codes are issued only after a correct passphrase entry.
     - Tokens are never persisted in plaintext; only an HMAC-SHA256 digest is.
     - Passphrase comparison is constant time (`hmac.compare_digest`).
-    - Failed attempts back off exponentially.
+    - Failed attempts are delayed by a step table and checked one at a time.
     - PKCE (S256) is enforced by the MCP SDK's authorize/token handlers.
 """
 
@@ -71,6 +71,12 @@ LOGIN_PATH = "/auth/login"
 # and never touches a client that still holds a live token, so flooding the
 # endpoint cannot dislodge a connector that is actually in use.
 MAX_CLIENTS = 50
+
+# Login attempts are checked one at a time (see _login_endpoint). The queue is
+# bounded in length and in waiting time, so a flood of guesses gets 429 rather
+# than holding connections open indefinitely.
+MAX_LOGIN_QUEUE = 10
+LOGIN_QUEUE_TIMEOUT = 60
 
 # Response headers for the login page. It carries a passphrase form, so it must
 # not be framable and should not leak its URL to third parties.
@@ -162,6 +168,8 @@ class PassphraseOAuthProvider(OAuthProvider):
         # rid -> pending authorization request awaiting passphrase entry
         self._pending: dict[str, dict[str, Any]] = {}
         self._failures = 0
+        self._login_queue = 0
+        self._login_lock = asyncio.Lock()
 
     # -- helpers ---------------------------------------------------------
 
@@ -444,6 +452,50 @@ class PassphraseOAuthProvider(OAuthProvider):
         rid = str(form.get("rid", ""))
         supplied = str(form.get("passphrase", ""))
 
+        # Attempts are checked one at a time, so the failure delay also bounds
+        # guesses sent in parallel. The cost: while guesses keep arriving, the
+        # owner's own login waits behind them or gets 429. Bearer tokens and
+        # tokens already issued are not affected.
+        if self._login_queue >= MAX_LOGIN_QUEUE:
+            logger.warning("login queue full; rejecting an attempt for request %s", rid)
+            return self._busy_response(rid)
+        self._login_queue += 1
+        try:
+            try:
+                await asyncio.wait_for(self._login_lock.acquire(), LOGIN_QUEUE_TIMEOUT)
+            except TimeoutError:
+                logger.warning("login attempt for request %s timed out in the queue", rid)
+                return self._busy_response(rid)
+            try:
+                return await self._check_passphrase(request, rid, supplied)
+            finally:
+                self._login_lock.release()
+        finally:
+            self._login_queue -= 1
+
+    def _busy_response(self, rid: str) -> Response:
+        pending = self._pending.get(rid)
+        return HTMLResponse(
+            self._page(
+                rid=rid if pending else None,
+                error="Too many login attempts right now. Try again in a minute.",
+            ),
+            status_code=429,
+            headers={
+                **_page_headers(pending["redirect_uri"] if pending else None),
+                "Retry-After": str(LOGIN_QUEUE_TIMEOUT),
+            },
+        )
+
+    async def _check_passphrase(self, request: Request, rid: str, supplied: str) -> Response:
+        """Runs under the login lock."""
+        # A caller that gave up while queued is skipped: its guess is never
+        # checked, and an owner who closed the page gets no orphaned code.
+        if await request.is_disconnected():
+            return Response(status_code=400)
+
+        # Looked up inside the lock: the request may have been used or dropped
+        # while this one waited.
         pending = self._pending.get(rid)
         if pending is None:
             return HTMLResponse(
@@ -452,9 +504,10 @@ class PassphraseOAuthProvider(OAuthProvider):
                 headers=_page_headers(),
             )
 
-        # Verify first, then throttle. Rejecting up front would let anyone lock
-        # the owner out simply by failing repeatedly; here a correct passphrase
-        # always succeeds and only wrong guesses pay the delay.
+        # Verify first, then throttle. Rejecting up front would let anyone
+        # lock the owner out simply by failing repeatedly; here a correct
+        # passphrase never pays a delay of its own, only wrong guesses do. The
+        # delay is served while holding the lock.
         if not hmac.compare_digest(supplied.encode(), self._passphrase):
             delay = self._register_failure()
             logger.warning(
