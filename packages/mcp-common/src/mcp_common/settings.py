@@ -10,16 +10,46 @@ import os
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
 AUTH_MODES = ("oauth", "bearer", "both", "none")
 MIN_BEARER_TOKEN_LENGTH = 32
 MIN_OAUTH_SECRET_LENGTH = 16
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class ConfigError(RuntimeError):
     pass
+
+
+def is_loopback_http(url: str) -> bool:
+    """True for a plain http://host[:port][/path] URL on a loopback address.
+
+    Anything a browser might read differently (userinfo, a backslash, a query
+    or fragment, a malformed port) is refused rather than interpreted.
+    """
+    if "\\" in url:
+        return False
+    parsed = urlparse(url)
+    try:
+        _ = parsed.port  # raises on a malformed port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname in LOOPBACK_HOSTS
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+        and "#" not in url
+    )
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def resolve_path(value: str, base: Path) -> Path:
@@ -109,12 +139,23 @@ def load_server_settings(
                 f"when AUTH_MODE={auth_mode}."
             )
         # Allow http on loopback so the OAuth flow can be exercised locally.
-        is_loopback = public_url.startswith(("http://127.0.0.1", "http://localhost"))
-        if not public_url.startswith("https://") and not is_loopback:
+        if not public_url.startswith("https://") and not is_loopback_http(public_url):
             raise ConfigError(
                 "MCP_PUBLIC_URL must be set to the server's public https:// URL "
                 f"when AUTH_MODE={auth_mode}."
             )
+
+    host = os.getenv("MCP_HOST", "127.0.0.1").strip()
+    # A server with no auth must not listen beyond this machine by accident.
+    # Inside a container the bind address is 0.0.0.0 even when the port is
+    # published only on 127.0.0.1, so that case needs an explicit opt-in.
+    allow_remote = _env_flag("AUTH_NONE_ALLOW_REMOTE")
+    if check_auth and auth_mode == "none" and host not in LOOPBACK_HOSTS and not allow_remote:
+        raise ConfigError(
+            f"AUTH_MODE=none refuses to listen on MCP_HOST={host!r}. Use 127.0.0.1, "
+            "localhost or ::1, or set AUTH_NONE_ALLOW_REMOTE=true if access is "
+            "restricted another way."
+        )
 
     log_file_raw = os.getenv("LOG_FILE", "").strip()
     log_file = resolve_path(log_file_raw, repo_root) if log_file_raw else None
@@ -122,7 +163,7 @@ def load_server_settings(
 
     return ServerSettings(
         name=name,
-        host=os.getenv("MCP_HOST", "127.0.0.1"),
+        host=host,
         port=int(os.getenv("MCP_PORT", str(default_port))),
         mcp_path=os.getenv("MCP_PATH", "/mcp"),
         public_url=public_url,

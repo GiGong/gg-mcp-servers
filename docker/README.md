@@ -21,6 +21,8 @@ Each server reads `.env` from its own source directory (`servers/<name>/.env`). 
 | `LOSTARK_SNAPSHOT_DB` (lostark) | `/data/snapshots.sqlite3` | Written at runtime |
 | `LOSTARK_RANKERS_FILE` (lostark) | `/data/rankers.txt` | Local data, not in git |
 
+With `AUTH_MODE=none` the server refuses to start on `0.0.0.0`. Set `AUTH_NONE_ALLOW_REMOTE=true` as well, and publish the port on `127.0.0.1` only.
+
 ## Files
 
 - `Dockerfile`: `base` → `test` (the offline checks CI runs) / `runtime` (default, uid 1000).
