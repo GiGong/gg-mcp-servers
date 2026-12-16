@@ -45,6 +45,7 @@ from mcp.server.auth.provider import (
     AuthorizationParams,
     AuthorizeError,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -105,13 +106,27 @@ _CSP_TEMPLATE = (
 )
 
 
+def _origin(uri: str) -> str | None:
+    """scheme://host[:port] of a URI, built from the parsed host (never userinfo)."""
+    parsed = urlparse(uri)
+    try:
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if not parsed.scheme or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
+
+
 def _page_headers(redirect_uri: str | None = None) -> dict[str, str]:
     """Headers for the login page, allowing a redirect back to this client only."""
     allowed = "'self'"
-    if redirect_uri:
-        parsed = urlparse(redirect_uri)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            allowed = f"'self' {parsed.scheme}://{parsed.netloc}"
+    if redirect_uri and urlparse(redirect_uri).scheme in {"http", "https"}:
+        origin = _origin(redirect_uri)
+        if origin:
+            allowed = f"'self' {origin}"
     return {
         "Content-Security-Policy": _CSP_TEMPLATE.format(form_action=allowed),
         **_BASE_PAGE_HEADERS,
@@ -261,6 +276,13 @@ class PassphraseOAuthProvider(OAuthProvider):
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if client_info.client_id is None:
             raise ValueError("client_id is required for client registration")
+        for uri in client_info.redirect_uris or []:
+            parsed = urlparse(str(uri))
+            if parsed.username is not None or parsed.password is not None or "\\" in str(uri):
+                raise RegistrationError(
+                    error="invalid_redirect_uri",
+                    error_description="redirect_uris must not contain userinfo or backslashes.",
+                )
         record = client_info.model_dump(mode="json")
         record["_registered_at"] = time.time()
         clients = self._clients()
@@ -467,7 +489,7 @@ class PassphraseOAuthProvider(OAuthProvider):
                     headers=_page_headers(),
                 )
             return HTMLResponse(
-                self._page(rid=rid),
+                self._page(rid=rid, pending=pending),
                 headers=_page_headers(pending["redirect_uri"]),
             )
 
@@ -502,6 +524,7 @@ class PassphraseOAuthProvider(OAuthProvider):
             self._page(
                 rid=rid if pending else None,
                 error="Too many login attempts right now. Try again in a minute.",
+                pending=pending,
             ),
             status_code=429,
             headers={
@@ -542,7 +565,7 @@ class PassphraseOAuthProvider(OAuthProvider):
             if delay:
                 await asyncio.sleep(delay)
             return HTMLResponse(
-                self._page(rid=rid, error="Incorrect passphrase."),
+                self._page(rid=rid, error="Incorrect passphrase.", pending=pending),
                 status_code=401,
                 headers=_page_headers(pending["redirect_uri"]),
             )
@@ -573,8 +596,34 @@ class PassphraseOAuthProvider(OAuthProvider):
         index = min(self._failures, len(_BACKOFF_STEPS) - 1)
         return _BACKOFF_STEPS[index]
 
-    def _page(self, *, rid: str | None, error: str | None = None) -> str:
+    def _request_summary(self, pending: dict[str, Any]) -> str:
+        """Who asked for access and where approval sends the code.
+
+        The client name comes from the unauthenticated registration, so it is
+        shown as the client's own claim. The redirect origin is what matters:
+        the authorization code goes there.
+        """
+        origin = _origin(pending["redirect_uri"]) or pending["redirect_uri"][:200]
+        raw = self._clients().get(pending["client_id"], {})
+        # Control and bidi characters could make the name mimic the line below.
+        printable = "".join(c if c.isprintable() else " " for c in str(raw.get("client_name") or ""))
+        name = " ".join(printable.split())[:80] or "(no name)"
+        return (
+            '<dl class="req">'
+            f"<dt>Client (its own name)</dt><dd>{html.escape(name)}</dd>"
+            f"<dt>Approving sends you to</dt><dd>{html.escape(origin)}</dd>"
+            "</dl>"
+        )
+
+    def _page(
+        self,
+        *,
+        rid: str | None,
+        error: str | None = None,
+        pending: dict[str, Any] | None = None,
+    ) -> str:
         error_block = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        request_block = self._request_summary(pending) if pending else ""
         form_block = (
             f"""
             <form method="post" autocomplete="off">
@@ -611,9 +660,12 @@ class PassphraseOAuthProvider(OAuthProvider):
            font-weight: 600; border: 0; border-radius: 8px;
            background: CanvasText; color: Canvas; cursor: pointer; }}
   .err {{ color: #d33; font-size: .85rem; margin: 0 0 1rem; }}
+  dl.req {{ margin: 0 0 1.25rem; font-size: .85rem; }}
+  dl.req dt {{ opacity: .7; }}
+  dl.req dd {{ margin: 0 0 .5rem; font-weight: 600; overflow-wrap: anywhere; }}
 </style></head>
 <body><div class="card">
   <h1>{html.escape(self._server_label)}</h1>
   <p class="sub">{html.escape(self._page_subtitle)}</p>
-  {error_block}{form_block}
+  {request_block}{error_block}{form_block}
 </div></body></html>"""

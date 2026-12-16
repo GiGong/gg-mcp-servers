@@ -19,6 +19,8 @@ Covered:
   - wrong passphrases sent in parallel   (the delay must still add up)
   - guesses abandoned in the login queue, and a full queue
   - /authorize flood                     (bounded per client, expired requests refused)
+  - client name on the login page        (HTML injection through registration)
+  - redirect URI with userinfo, control or bidi characters in the client name
 """
 from __future__ import annotations
 import asyncio, base64, hashlib, secrets, sys, tempfile
@@ -119,6 +121,23 @@ async def probe():
         else:
             rep(OK, "CSP allows the client redirect while forbidding framing",
                 csp.split("form-action ")[1].split(";")[0] if "form-action " in csp else "")
+
+        # The login page shows the client's self-chosen name. Registration is
+        # unauthenticated, so that name must be escaped, never rendered as HTML.
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "<script>alert(1)</script>", "redirect_uris": [legit],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        v4, c4 = pkce()
+        a = await h.get(f"{BASE}/authorize", params={
+            "response_type": "code", "client_id": r.json()["client_id"], "redirect_uri": legit,
+            "state": "x", "code_challenge": c4, "code_challenge_method": "S256"})
+        rid_x = parse_qs(urlparse(a.headers["location"]).query)["rid"][0]
+        pg = await h.get(f"{BASE}/auth/login", params={"rid": rid_x})
+        if "<script>" in pg.text:
+            rep(BAD, "Client name rendered as HTML on the login page")
+        else:
+            rep(OK, "Client name escaped on the login page")
 
         # 5. cross-client code use: code issued to client A redeemed by client B
         b = await register(h, [legit]); cid_b = b.json()["client_id"]
@@ -261,6 +280,25 @@ async def probe():
             rep(OK, "Expired authorization requests are refused at login")
         else:
             rep(BAD, "Expired authorization request approved", f"HTTP {late.status_code}")
+
+        # 9c. the login page shows the real host, and a name cannot fake it
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "probe", "redirect_uris": ["https://claude.ai@evil.example/cb"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        if r.status_code == 400:
+            rep(OK, "Redirect URIs with userinfo are refused at registration")
+        else:
+            rep(BAD, "Redirect URI with userinfo accepted", f"HTTP {r.status_code}")
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "a\u202eb\u0007c", "redirect_uris": [legit],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        pg = await h.get(f"{BASE}/auth/login", params={"rid": await new_rid(r.json()["client_id"])})
+        if "\u202e" in pg.text or "\u0007" in pg.text:
+            rep(BAD, "Control or bidi characters shown in the client name")
+        else:
+            rep(OK, "Control and bidi characters removed from the client name")
 
         # 10. token entropy
         rep(OK, "Token entropy", "secrets.token_urlsafe(32) = 256 bits; stored as HMAC-SHA256 digest")
