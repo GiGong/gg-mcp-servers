@@ -72,6 +72,12 @@ LOGIN_PATH = "/auth/login"
 # endpoint cannot dislodge a connector that is actually in use.
 MAX_CLIENTS = 50
 
+# /authorize needs only a registered client, so pending requests are capped.
+# The per-client cap comes first, so one client cannot push out another
+# client's request; the overall cap only bounds memory.
+MAX_PENDING = 1000
+MAX_PENDING_PER_CLIENT = 10
+
 # Login attempts are checked one at a time (see _login_endpoint). The queue is
 # bounded in length and in waiting time, so a flood of guesses gets 429 rather
 # than holding connections open indefinitely.
@@ -281,6 +287,15 @@ class PassphraseOAuthProvider(OAuthProvider):
             )
 
         self._prune()
+        own = sorted(
+            (key for key, value in self._pending.items() if value["client_id"] == client.client_id),
+            key=lambda key: self._pending[key]["created_at"],
+        )
+        while len(own) >= MAX_PENDING_PER_CLIENT:
+            self._pending.pop(own.pop(0), None)
+        while len(self._pending) >= MAX_PENDING:
+            oldest = min(self._pending, key=lambda key: self._pending[key]["created_at"])
+            self._pending.pop(oldest, None)
         rid = secrets.token_urlsafe(24)
         self._pending[rid] = {
             "client_id": client.client_id,
@@ -429,10 +444,19 @@ class PassphraseOAuthProvider(OAuthProvider):
         )
         return routes
 
+    def _live_pending(self, rid: str) -> dict[str, Any] | None:
+        """The pending request for `rid`, or None if unknown or expired."""
+        pending = self._pending.get(rid)
+        if pending is not None and pending["created_at"] + PENDING_TTL < time.time():
+            self._pending.pop(rid, None)
+            return None
+        return pending
+
     async def _login_endpoint(self, request: Request) -> Response:
         if request.method == "GET":
             rid = request.query_params.get("rid", "")
-            if rid not in self._pending:
+            pending = self._live_pending(rid)
+            if pending is None:
                 return HTMLResponse(
                     self._page(
                         rid=None,
@@ -442,7 +466,6 @@ class PassphraseOAuthProvider(OAuthProvider):
                     status_code=400,
                     headers=_page_headers(),
                 )
-            pending = self._pending[rid]
             return HTMLResponse(
                 self._page(rid=rid),
                 headers=_page_headers(pending["redirect_uri"]),
@@ -474,7 +497,7 @@ class PassphraseOAuthProvider(OAuthProvider):
             self._login_queue -= 1
 
     def _busy_response(self, rid: str) -> Response:
-        pending = self._pending.get(rid)
+        pending = self._live_pending(rid)
         return HTMLResponse(
             self._page(
                 rid=rid if pending else None,
@@ -494,9 +517,9 @@ class PassphraseOAuthProvider(OAuthProvider):
         if await request.is_disconnected():
             return Response(status_code=400)
 
-        # Looked up inside the lock: the request may have been used or dropped
-        # while this one waited.
-        pending = self._pending.get(rid)
+        # Looked up inside the lock: the request may have been used, dropped
+        # or expired while this one waited.
+        pending = self._live_pending(rid)
         if pending is None:
             return HTMLResponse(
                 self._page(rid=None, error="This request has expired or is unknown."),

@@ -18,6 +18,7 @@ Covered:
   - login page framing protections       (clickjacking on a passphrase form)
   - wrong passphrases sent in parallel   (the delay must still add up)
   - guesses abandoned in the login queue, and a full queue
+  - /authorize flood                     (bounded per client, expired requests refused)
 """
 from __future__ import annotations
 import asyncio, base64, hashlib, secrets, sys, tempfile
@@ -237,13 +238,37 @@ async def probe():
         finally:
             passphrase_oauth._BACKOFF_STEPS = steps
 
+        # 9. /authorize flood from one client must not push out another's request
+        # (client B from check 5 was pushed out by the flood in check 6)
+        cid_o = (await register(h, [legit])).json()["client_id"]
+        owner_rid = await new_rid(cid_o)
+        flood = [await new_rid(cid) for _ in range(passphrase_oauth.MAX_PENDING_PER_CLIENT + 30)]
+        pend = provider._pending
+        own_count = sum(1 for v in pend.values() if v["client_id"] == cid)
+        if (owner_rid in pend and flood[-1] in pend and flood[0] not in pend
+                and own_count <= passphrase_oauth.MAX_PENDING_PER_CLIENT):
+            rep(OK, "Pending requests are capped per client",
+                f"{len(flood)} requests -> {own_count} kept, newest kept, other client's kept")
+        else:
+            rep(BAD, "Pending request cap wrong",
+                f"kept={own_count}, other client's kept={owner_rid in pend}")
+
+        # 9b. an expired request cannot be approved
+        old_rid = await new_rid(cid_o)
+        pend[old_rid]["created_at"] -= passphrase_oauth.PENDING_TTL + 1
+        late = await h.post(f"{BASE}/auth/login", data={"rid": old_rid, "passphrase": PASS})
+        if late.status_code == 400:
+            rep(OK, "Expired authorization requests are refused at login")
+        else:
+            rep(BAD, "Expired authorization request approved", f"HTTP {late.status_code}")
+
         # 10. token entropy
         rep(OK, "Token entropy", "secrets.token_urlsafe(32) = 256 bits; stored as HMAC-SHA256 digest")
 
 def main():
-    global store_path
+    global store_path, provider
     tmp = Path(tempfile.mkdtemp()); store_path = tmp / "oauth.json"
-    auth = PassphraseOAuthProvider(base_url=BASE, passphrase=PASS,
+    provider = auth = PassphraseOAuthProvider(base_url=BASE, passphrase=PASS,
         signing_secret="probe-signing-secret-value", store_path=store_path,
         server_label="Probe")
     mcp: FastMCP = FastMCP(name="probe", auth=auth)
