@@ -38,5 +38,8 @@ def build_auth(settings: ServerSettings) -> AuthProvider | None:
             "auth: static bearer token (%d chars); no OAuth routes", len(settings.bearer_token)
         )
         return StaticBearerVerifier(settings.bearer_token)
-    logger.warning("auth: DISABLED (AUTH_MODE=none). Do not expose this server publicly.")
+    logger.warning(
+        "auth: DISABLED (AUTH_MODE=none) on %s. Do not expose this server publicly.",
+        settings.host,
+    )
     return None
