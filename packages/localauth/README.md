@@ -119,6 +119,8 @@ Passphrase-based OAuth includes the following security measures:
 - Storage of HMAC-SHA256 digests instead of raw tokens
 - Passphrase comparison using `hmac.compare_digest`
 - Progressive response delays after failed login attempts
+- Login attempts checked one at a time
+- The requesting client and the address approval redirects to, shown on the login page
 - Mandatory PKCE S256 and single-use authorization codes
 - Refresh token rotation on each use
 - Atomic state file replacement with `0600` file permissions
@@ -128,6 +130,10 @@ Response delays increase with the number of failed login attempts. A successful 
 | Failed attempts | 1 | 2 | 3 | 4 | 5 | 6 or more |
 | --- | --- | --- | --- | --- | --- | --- |
 | Delay | None | 1 s | 3 s | 10 s | 30 s | 60 s |
+
+Login attempts are checked one at a time, so sending requests in parallel does not skip the delay. The queue holds up to 10 attempts for up to 60 seconds; beyond that the server answers `429`. Attempts whose connection closed while waiting are skipped unchecked. While wrong passphrases keep arriving, a genuine login waits its turn as well or gets `429`. Bearer tokens and tokens already issued are not affected.
+
+The client name on the login page is chosen by the client when it registers. Check that the redirect address belongs to the client you are using before entering the passphrase. Redirect URIs containing userinfo (`user@host`) are refused at registration.
 
 The code has not undergone an external security review. Review it before using it for important services.
 

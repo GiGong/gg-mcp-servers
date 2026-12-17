@@ -16,6 +16,11 @@ Covered:
   - unauthenticated DCR flood            (disk growth, eviction of a live client)
   - repeated wrong passphrases           (must not lock out the owner)
   - login page framing protections       (clickjacking on a passphrase form)
+  - wrong passphrases sent in parallel   (the delay must still add up)
+  - guesses abandoned in the login queue, and a full queue
+  - /authorize flood                     (bounded per client, expired requests refused)
+  - client name on the login page        (HTML injection through registration)
+  - redirect URI with userinfo, control or bidi characters in the client name
 """
 from __future__ import annotations
 import asyncio, base64, hashlib, secrets, sys, tempfile
@@ -25,7 +30,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx, uvicorn
 from fastmcp import FastMCP
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "localauth" / "src"))
-from localauth import PassphraseOAuthProvider
+from localauth import PassphraseOAuthProvider, passphrase_oauth
 
 PORT = 8811
 BASE = f"http://127.0.0.1:{PORT}"
@@ -117,6 +122,23 @@ async def probe():
             rep(OK, "CSP allows the client redirect while forbidding framing",
                 csp.split("form-action ")[1].split(";")[0] if "form-action " in csp else "")
 
+        # The login page shows the client's self-chosen name. Registration is
+        # unauthenticated, so that name must be escaped, never rendered as HTML.
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "<script>alert(1)</script>", "redirect_uris": [legit],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        v4, c4 = pkce()
+        a = await h.get(f"{BASE}/authorize", params={
+            "response_type": "code", "client_id": r.json()["client_id"], "redirect_uri": legit,
+            "state": "x", "code_challenge": c4, "code_challenge_method": "S256"})
+        rid_x = parse_qs(urlparse(a.headers["location"]).query)["rid"][0]
+        pg = await h.get(f"{BASE}/auth/login", params={"rid": rid_x})
+        if "<script>" in pg.text:
+            rep(BAD, "Client name rendered as HTML on the login page")
+        else:
+            rep(OK, "Client name escaped on the login page")
+
         # 5. cross-client code use: code issued to client A redeemed by client B
         b = await register(h, [legit]); cid_b = b.json()["client_id"]
         good = await h.post(f"{BASE}/auth/login", data={"rid": rid, "passphrase": PASS})
@@ -168,7 +190,7 @@ async def probe():
                                  timeout=90)
         owner_wait = round(_t.monotonic() - s, 2)
         if legit_try.status_code in (302, 200) and owner_wait < 1.0:
-            rep(OK, "Owner is never locked out by an attacker's failures",
+            rep(OK, "Owner is not locked out by earlier failures",
                 f"wrong-guess delays {delays}s, owner succeeded in {owner_wait}s")
         else:
             rep(BAD, "Owner blocked after attacker failures",
@@ -178,13 +200,113 @@ async def probe():
         else:
             rep(BAD, "No backoff on wrong guesses", f"{delays}s")
 
-        # 8. token entropy
+        async def new_rid(client_id):
+            _, ch = pkce()
+            a = await h.get(f"{BASE}/authorize", params={
+                "response_type": "code", "client_id": client_id, "redirect_uri": legit,
+                "state": "x", "code_challenge": ch, "code_challenge_method": "S256"})
+            return parse_qs(urlparse(a.headers["location"]).query)["rid"][0]
+
+        async def guess(rid_, timeout=30):
+            try:
+                return await h.post(f"{BASE}/auth/login",
+                                    data={"rid": rid_, "passphrase": "wrong"}, timeout=timeout)
+            except httpx.TimeoutException:
+                return None
+
+        steps = passphrase_oauth._BACKOFF_STEPS
+        try:
+            # 8. parallel guesses: the delay must apply to each one in turn
+            passphrase_oauth._BACKOFF_STEPS = [0, 1, 1, 1, 1]
+            rid3 = await new_rid(cid)
+            s = _t.monotonic()
+            await asyncio.gather(*(guess(rid3) for _ in range(3)))
+            total = round(_t.monotonic() - s, 1)
+            if total >= 2.5:
+                rep(OK, "Parallel wrong guesses are checked one at a time",
+                    f"3 guesses with 1s delays took {total}s")
+            else:
+                rep(BAD, "Parallel wrong guesses share one delay", f"3 guesses took {total}s")
+
+            # 8b. guesses abandoned while queued are skipped, not served
+            rid4 = await new_rid(cid)
+            await asyncio.gather(*(guess(rid4, timeout=0.3) for _ in range(5)))
+            s = _t.monotonic()
+            owner = await h.post(f"{BASE}/auth/login", data={"rid": rid4, "passphrase": PASS},
+                                 timeout=30)
+            waited = round(_t.monotonic() - s, 1)
+            if owner.status_code == 302 and waited < 2.5:
+                rep(OK, "Abandoned guesses do not hold the owner up",
+                    f"5 dropped guesses, owner waited {waited}s")
+            else:
+                rep(BAD, "Abandoned guesses still delay the owner",
+                    f"HTTP {owner.status_code} after {waited}s")
+
+            # 8c. the login queue is bounded
+            passphrase_oauth._BACKOFF_STEPS = [0, 0.3]
+            rid5 = await new_rid(cid)
+            n = passphrase_oauth.MAX_LOGIN_QUEUE + 5
+            res = await asyncio.gather(*(guess(rid5) for _ in range(n)))
+            busy = sum(1 for r in res if r is not None and r.status_code == 429)
+            if busy >= 5:
+                rep(OK, "Login queue is bounded", f"{n} parallel guesses -> {busy} answered 429")
+            else:
+                rep(BAD, "Login queue unbounded", f"{n} parallel guesses -> {busy} answered 429")
+            # a correct passphrase resets the failure count for later checks
+            await h.post(f"{BASE}/auth/login", data={"rid": rid5, "passphrase": PASS})
+        finally:
+            passphrase_oauth._BACKOFF_STEPS = steps
+
+        # 9. /authorize flood from one client must not push out another's request
+        # (client B from check 5 was pushed out by the flood in check 6)
+        cid_o = (await register(h, [legit])).json()["client_id"]
+        owner_rid = await new_rid(cid_o)
+        flood = [await new_rid(cid) for _ in range(passphrase_oauth.MAX_PENDING_PER_CLIENT + 30)]
+        pend = provider._pending
+        own_count = sum(1 for v in pend.values() if v["client_id"] == cid)
+        if (owner_rid in pend and flood[-1] in pend and flood[0] not in pend
+                and own_count <= passphrase_oauth.MAX_PENDING_PER_CLIENT):
+            rep(OK, "Pending requests are capped per client",
+                f"{len(flood)} requests -> {own_count} kept, newest kept, other client's kept")
+        else:
+            rep(BAD, "Pending request cap wrong",
+                f"kept={own_count}, other client's kept={owner_rid in pend}")
+
+        # 9b. an expired request cannot be approved
+        old_rid = await new_rid(cid_o)
+        pend[old_rid]["created_at"] -= passphrase_oauth.PENDING_TTL + 1
+        late = await h.post(f"{BASE}/auth/login", data={"rid": old_rid, "passphrase": PASS})
+        if late.status_code == 400:
+            rep(OK, "Expired authorization requests are refused at login")
+        else:
+            rep(BAD, "Expired authorization request approved", f"HTTP {late.status_code}")
+
+        # 9c. the login page shows the real host, and a name cannot fake it
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "probe", "redirect_uris": ["https://claude.ai@evil.example/cb"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        if r.status_code == 400:
+            rep(OK, "Redirect URIs with userinfo are refused at registration")
+        else:
+            rep(BAD, "Redirect URI with userinfo accepted", f"HTTP {r.status_code}")
+        r = await h.post(f"{BASE}/register", json={
+            "client_name": "a\u202eb\u0007c", "redirect_uris": [legit],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none"})
+        pg = await h.get(f"{BASE}/auth/login", params={"rid": await new_rid(r.json()["client_id"])})
+        if "\u202e" in pg.text or "\u0007" in pg.text:
+            rep(BAD, "Control or bidi characters shown in the client name")
+        else:
+            rep(OK, "Control and bidi characters removed from the client name")
+
+        # 10. token entropy
         rep(OK, "Token entropy", "secrets.token_urlsafe(32) = 256 bits; stored as HMAC-SHA256 digest")
 
 def main():
-    global store_path
+    global store_path, provider
     tmp = Path(tempfile.mkdtemp()); store_path = tmp / "oauth.json"
-    auth = PassphraseOAuthProvider(base_url=BASE, passphrase=PASS,
+    provider = auth = PassphraseOAuthProvider(base_url=BASE, passphrase=PASS,
         signing_secret="probe-signing-secret-value", store_path=store_path,
         server_label="Probe")
     mcp: FastMCP = FastMCP(name="probe", auth=auth)
