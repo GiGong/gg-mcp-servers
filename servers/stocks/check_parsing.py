@@ -37,6 +37,7 @@ from gg_mcp_stocks.config import load_settings  # noqa: E402
 from gg_mcp_stocks.market import KST, MarketCalendar  # noqa: E402
 from gg_mcp_stocks import tools as tools_module  # noqa: E402
 from gg_mcp_stocks.krx import KrxClient  # noqa: E402
+from gg_mcp_stocks.server import build_server  # noqa: E402
 from gg_mcp_stocks.tools import KisTools  # noqa: E402
 
 _ASK = {f"askp{i}": str(258000 + i * 500) for i in range(1, 11)}
@@ -461,6 +462,18 @@ async def main() -> int:
 
     OVERRIDES.clear()
     tools_module.now_kst = real_now
+
+    # Every tool only reads. openWorldHint is off only for tools that use local data.
+    mcp, server_client = build_server(settings)
+    listed = await mcp.list_tools()
+    wrong = [
+        t.name for t in listed
+        if t.annotations is None or t.annotations.readOnlyHint is not True
+        or t.annotations.openWorldHint is not (t.name not in set())
+    ]
+    check(f"all {len(listed)} tools carry readOnlyHint and the right openWorldHint",
+          bool(listed) and not wrong, ", ".join(wrong))
+    await server_client.aclose()
 
     await client.aclose()
     print("-" * 58)

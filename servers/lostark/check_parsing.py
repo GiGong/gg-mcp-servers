@@ -45,6 +45,7 @@ from gg_mcp_lostark.client import LostarkError  # noqa: E402
 from gg_mcp_lostark.config import load_settings  # noqa: E402
 from gg_mcp_lostark.craft import CraftService  # noqa: E402
 from gg_mcp_lostark.market import MarketService  # noqa: E402
+from gg_mcp_lostark.server import build_server  # noqa: E402
 from gg_mcp_lostark.snapshots import SnapshotStore  # noqa: E402
 from gg_mcp_lostark.stats import build_stats  # noqa: E402
 from gg_mcp_lostark.throttle import MinuteQuota, QuotaExhausted  # noqa: E402
@@ -318,6 +319,18 @@ async def main() -> int:
     check("cache hit within ttl", hit.hit and hit.value == 1)
     check("refresh within min interval suppressed", soon.refresh_suppressed and soon.value == 1)
     check("refresh after min interval refetches", not later.hit and later.value == 2)
+
+    # Every tool only reads. openWorldHint is off only for tools that use local data.
+    mcp, server_client = build_server(settings)
+    listed = await mcp.list_tools()
+    wrong = [
+        t.name for t in listed
+        if t.annotations is None or t.annotations.readOnlyHint is not True
+        or t.annotations.openWorldHint is not (t.name not in {"stats_builds"})
+    ]
+    check(f"all {len(listed)} tools carry readOnlyHint and the right openWorldHint",
+          bool(listed) and not wrong, ", ".join(wrong))
+    await server_client.aclose()
 
     print()
     print("all passed" if _failures == 0 else f"{_failures} failed")
