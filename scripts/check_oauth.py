@@ -135,6 +135,10 @@ async def run_checks() -> None:
 
         login_page = await http.get(f"{BASE}/auth/login", params={"rid": rid})
         check("login page renders", login_page.status_code == 200)
+        check(
+            "login page names the client and where approval redirects",
+            ">Claude<" in login_page.text and ">https://claude.ai<" in login_page.text,
+        )
 
         # 5. a wrong passphrase is rejected
         bad = await http.post(

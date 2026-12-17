@@ -22,7 +22,7 @@ Security properties:
     - Authorization codes are issued only after a correct passphrase entry.
     - Tokens are never persisted in plaintext; only an HMAC-SHA256 digest is.
     - Passphrase comparison is constant time (`hmac.compare_digest`).
-    - Failed attempts back off exponentially.
+    - Failed attempts are delayed by a step table and checked one at a time.
     - PKCE (S256) is enforced by the MCP SDK's authorize/token handlers.
 """
 
@@ -45,6 +45,7 @@ from mcp.server.auth.provider import (
     AuthorizationParams,
     AuthorizeError,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -72,6 +73,18 @@ LOGIN_PATH = "/auth/login"
 # endpoint cannot dislodge a connector that is actually in use.
 MAX_CLIENTS = 50
 
+# /authorize needs only a registered client, so pending requests are capped.
+# The per-client cap comes first, so one client cannot push out another
+# client's request; the overall cap only bounds memory.
+MAX_PENDING = 1000
+MAX_PENDING_PER_CLIENT = 10
+
+# Login attempts are checked one at a time (see _login_endpoint). The queue is
+# bounded in length and in waiting time, so a flood of guesses gets 429 rather
+# than holding connections open indefinitely.
+MAX_LOGIN_QUEUE = 10
+LOGIN_QUEUE_TIMEOUT = 60
+
 # Response headers for the login page. It carries a passphrase form, so it must
 # not be framable and should not leak its URL to third parties.
 #
@@ -93,13 +106,27 @@ _CSP_TEMPLATE = (
 )
 
 
+def _origin(uri: str) -> str | None:
+    """scheme://host[:port] of a URI, built from the parsed host (never userinfo)."""
+    parsed = urlparse(uri)
+    try:
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if not parsed.scheme or not host:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    return f"{parsed.scheme}://{host}" + (f":{port}" if port else "")
+
+
 def _page_headers(redirect_uri: str | None = None) -> dict[str, str]:
     """Headers for the login page, allowing a redirect back to this client only."""
     allowed = "'self'"
-    if redirect_uri:
-        parsed = urlparse(redirect_uri)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            allowed = f"'self' {parsed.scheme}://{parsed.netloc}"
+    if redirect_uri and urlparse(redirect_uri).scheme in {"http", "https"}:
+        origin = _origin(redirect_uri)
+        if origin:
+            allowed = f"'self' {origin}"
     return {
         "Content-Security-Policy": _CSP_TEMPLATE.format(form_action=allowed),
         **_BASE_PAGE_HEADERS,
@@ -162,6 +189,8 @@ class PassphraseOAuthProvider(OAuthProvider):
         # rid -> pending authorization request awaiting passphrase entry
         self._pending: dict[str, dict[str, Any]] = {}
         self._failures = 0
+        self._login_queue = 0
+        self._login_lock = asyncio.Lock()
 
     # -- helpers ---------------------------------------------------------
 
@@ -247,6 +276,13 @@ class PassphraseOAuthProvider(OAuthProvider):
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if client_info.client_id is None:
             raise ValueError("client_id is required for client registration")
+        for uri in client_info.redirect_uris or []:
+            parsed = urlparse(str(uri))
+            if parsed.username is not None or parsed.password is not None or "\\" in str(uri):
+                raise RegistrationError(
+                    error="invalid_redirect_uri",
+                    error_description="redirect_uris must not contain userinfo or backslashes.",
+                )
         record = client_info.model_dump(mode="json")
         record["_registered_at"] = time.time()
         clients = self._clients()
@@ -273,6 +309,15 @@ class PassphraseOAuthProvider(OAuthProvider):
             )
 
         self._prune()
+        own = sorted(
+            (key for key, value in self._pending.items() if value["client_id"] == client.client_id),
+            key=lambda key: self._pending[key]["created_at"],
+        )
+        while len(own) >= MAX_PENDING_PER_CLIENT:
+            self._pending.pop(own.pop(0), None)
+        while len(self._pending) >= MAX_PENDING:
+            oldest = min(self._pending, key=lambda key: self._pending[key]["created_at"])
+            self._pending.pop(oldest, None)
         rid = secrets.token_urlsafe(24)
         self._pending[rid] = {
             "client_id": client.client_id,
@@ -421,10 +466,19 @@ class PassphraseOAuthProvider(OAuthProvider):
         )
         return routes
 
+    def _live_pending(self, rid: str) -> dict[str, Any] | None:
+        """The pending request for `rid`, or None if unknown or expired."""
+        pending = self._pending.get(rid)
+        if pending is not None and pending["created_at"] + PENDING_TTL < time.time():
+            self._pending.pop(rid, None)
+            return None
+        return pending
+
     async def _login_endpoint(self, request: Request) -> Response:
         if request.method == "GET":
             rid = request.query_params.get("rid", "")
-            if rid not in self._pending:
+            pending = self._live_pending(rid)
+            if pending is None:
                 return HTMLResponse(
                     self._page(
                         rid=None,
@@ -434,9 +488,8 @@ class PassphraseOAuthProvider(OAuthProvider):
                     status_code=400,
                     headers=_page_headers(),
                 )
-            pending = self._pending[rid]
             return HTMLResponse(
-                self._page(rid=rid),
+                self._page(rid=rid, pending=pending),
                 headers=_page_headers(pending["redirect_uri"]),
             )
 
@@ -444,7 +497,52 @@ class PassphraseOAuthProvider(OAuthProvider):
         rid = str(form.get("rid", ""))
         supplied = str(form.get("passphrase", ""))
 
-        pending = self._pending.get(rid)
+        # Attempts are checked one at a time, so the failure delay also bounds
+        # guesses sent in parallel. The cost: while guesses keep arriving, the
+        # owner's own login waits behind them or gets 429. Bearer tokens and
+        # tokens already issued are not affected.
+        if self._login_queue >= MAX_LOGIN_QUEUE:
+            logger.warning("login queue full; rejecting an attempt for request %s", rid)
+            return self._busy_response(rid)
+        self._login_queue += 1
+        try:
+            try:
+                await asyncio.wait_for(self._login_lock.acquire(), LOGIN_QUEUE_TIMEOUT)
+            except TimeoutError:
+                logger.warning("login attempt for request %s timed out in the queue", rid)
+                return self._busy_response(rid)
+            try:
+                return await self._check_passphrase(request, rid, supplied)
+            finally:
+                self._login_lock.release()
+        finally:
+            self._login_queue -= 1
+
+    def _busy_response(self, rid: str) -> Response:
+        pending = self._live_pending(rid)
+        return HTMLResponse(
+            self._page(
+                rid=rid if pending else None,
+                error="Too many login attempts right now. Try again in a minute.",
+                pending=pending,
+            ),
+            status_code=429,
+            headers={
+                **_page_headers(pending["redirect_uri"] if pending else None),
+                "Retry-After": str(LOGIN_QUEUE_TIMEOUT),
+            },
+        )
+
+    async def _check_passphrase(self, request: Request, rid: str, supplied: str) -> Response:
+        """Runs under the login lock."""
+        # A caller that gave up while queued is skipped: its guess is never
+        # checked, and an owner who closed the page gets no orphaned code.
+        if await request.is_disconnected():
+            return Response(status_code=400)
+
+        # Looked up inside the lock: the request may have been used, dropped
+        # or expired while this one waited.
+        pending = self._live_pending(rid)
         if pending is None:
             return HTMLResponse(
                 self._page(rid=None, error="This request has expired or is unknown."),
@@ -452,9 +550,10 @@ class PassphraseOAuthProvider(OAuthProvider):
                 headers=_page_headers(),
             )
 
-        # Verify first, then throttle. Rejecting up front would let anyone lock
-        # the owner out simply by failing repeatedly; here a correct passphrase
-        # always succeeds and only wrong guesses pay the delay.
+        # Verify first, then throttle. Rejecting up front would let anyone
+        # lock the owner out simply by failing repeatedly; here a correct
+        # passphrase never pays a delay of its own, only wrong guesses do. The
+        # delay is served while holding the lock.
         if not hmac.compare_digest(supplied.encode(), self._passphrase):
             delay = self._register_failure()
             logger.warning(
@@ -466,7 +565,7 @@ class PassphraseOAuthProvider(OAuthProvider):
             if delay:
                 await asyncio.sleep(delay)
             return HTMLResponse(
-                self._page(rid=rid, error="Incorrect passphrase."),
+                self._page(rid=rid, error="Incorrect passphrase.", pending=pending),
                 status_code=401,
                 headers=_page_headers(pending["redirect_uri"]),
             )
@@ -497,8 +596,34 @@ class PassphraseOAuthProvider(OAuthProvider):
         index = min(self._failures, len(_BACKOFF_STEPS) - 1)
         return _BACKOFF_STEPS[index]
 
-    def _page(self, *, rid: str | None, error: str | None = None) -> str:
+    def _request_summary(self, pending: dict[str, Any]) -> str:
+        """Who asked for access and where approval sends the code.
+
+        The client name comes from the unauthenticated registration, so it is
+        shown as the client's own claim. The redirect origin is what matters:
+        the authorization code goes there.
+        """
+        origin = _origin(pending["redirect_uri"]) or pending["redirect_uri"][:200]
+        raw = self._clients().get(pending["client_id"], {})
+        # Control and bidi characters could make the name mimic the line below.
+        printable = "".join(c if c.isprintable() else " " for c in str(raw.get("client_name") or ""))
+        name = " ".join(printable.split())[:80] or "(no name)"
+        return (
+            '<dl class="req">'
+            f"<dt>Client (its own name)</dt><dd>{html.escape(name)}</dd>"
+            f"<dt>Approving sends you to</dt><dd>{html.escape(origin)}</dd>"
+            "</dl>"
+        )
+
+    def _page(
+        self,
+        *,
+        rid: str | None,
+        error: str | None = None,
+        pending: dict[str, Any] | None = None,
+    ) -> str:
         error_block = f'<p class="err">{html.escape(error)}</p>' if error else ""
+        request_block = self._request_summary(pending) if pending else ""
         form_block = (
             f"""
             <form method="post" autocomplete="off">
@@ -535,9 +660,12 @@ class PassphraseOAuthProvider(OAuthProvider):
            font-weight: 600; border: 0; border-radius: 8px;
            background: CanvasText; color: Canvas; cursor: pointer; }}
   .err {{ color: #d33; font-size: .85rem; margin: 0 0 1rem; }}
+  dl.req {{ margin: 0 0 1.25rem; font-size: .85rem; }}
+  dl.req dt {{ opacity: .7; }}
+  dl.req dd {{ margin: 0 0 .5rem; font-weight: 600; overflow-wrap: anywhere; }}
 </style></head>
 <body><div class="card">
   <h1>{html.escape(self._server_label)}</h1>
   <p class="sub">{html.escape(self._page_subtitle)}</p>
-  {error_block}{form_block}
+  {request_block}{error_block}{form_block}
 </div></body></html>"""
