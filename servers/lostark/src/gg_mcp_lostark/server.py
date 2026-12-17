@@ -29,6 +29,11 @@ from .stats import build_stats
 
 logger = logging.getLogger(__name__)
 
+# Tool annotations for clients deciding how much to confirm with the user.
+# Every tool here only reads; openWorldHint marks a call to the external API.
+READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
+READ_ONLY_LOCAL = {"readOnlyHint": True, "openWorldHint": False}  # local data only
+
 SERVER_INSTRUCTIONS = """\
 Read-only Lost Ark (KR) data from the official Lost Ark Open API.
 
@@ -145,7 +150,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
 
     # ---------------- characters ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def character_overview(name: CharacterName, refresh: Refresh = False) -> dict[str, Any]:
         """One-screen summary of a character (about 2 KB).
 
@@ -156,7 +161,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
         """
         return await run(armory.overview, name, refresh=refresh)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def character_detail(
         name: CharacterName,
         sections: Annotated[
@@ -202,14 +207,14 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             refresh=refresh,
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def character_roster(name: CharacterName, refresh: Refresh = False) -> dict[str, Any]:
         """Every character on the same account, grouped by server, highest item level first."""
         return await run(armory.roster, name, refresh=refresh)
 
     # ---------------- market ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def market_search(
         category: Annotated[
             str | None,
@@ -244,7 +249,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             refresh=refresh,
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def market_prices(
         items: Annotated[
             list[str] | None,
@@ -259,7 +264,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
         """Current prices for named items or a preset group, with per-unit prices."""
         return await run(market.prices, items=items, preset=preset, refresh=refresh)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def market_history(
         item: Annotated[str, Field(description="Exact item name or numeric item id")],
         category: Annotated[
@@ -272,7 +277,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
 
     # ---------------- auction house ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def auction_search(
         category: Annotated[
             str,
@@ -336,7 +341,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             refresh=refresh,
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def auction_gem_board(
         levels: Annotated[
             list[int], Field(description="Gem levels to price", min_length=1, max_length=10)
@@ -362,7 +367,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             refresh=refresh,
         )
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def auction_options(
         kind: Annotated[
             Literal["categories", "etc_options", "skills"],
@@ -381,7 +386,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
 
     # ---------------- calculations ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def calc_craft_profit(
         recipe: Annotated[
             str | None,
@@ -420,7 +425,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
 
     # ---------------- statistics ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY_LOCAL)
     async def stats_builds(
         character_class: Annotated[str | None, Field(description="Class, e.g. 소서리스")] = None,
         aspect: Annotated[

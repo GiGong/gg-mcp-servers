@@ -23,6 +23,10 @@ from .tools import KisTools
 
 logger = logging.getLogger(__name__)
 
+# Tool annotations for clients deciding how much to confirm with the user.
+# Every tool here only reads; openWorldHint marks a call to the external API.
+READ_ONLY = {"readOnlyHint": True, "openWorldHint": True}
+
 SERVER_INSTRUCTIONS = """\
 Read-only market data from the Korea Investment & Securities (KIS) Open API.
 
@@ -92,7 +96,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
 
     # ---------------- primary ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_quote(
         symbol: Annotated[
             str, Field(description="Six-digit Korean ticker, e.g. 000660 for SK hynix")
@@ -112,7 +116,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """
         return await _wrap(tools.get_quote)(symbol)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_regular_close(
         symbol: Annotated[str, Field(description="Six-digit Korean ticker, e.g. 000660")],
         trade_date: Annotated[
@@ -129,7 +133,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """
         return await _wrap(tools.get_regular_close)(symbol, trade_date)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_investor_flow(
         symbol: Annotated[str, Field(description="Six-digit Korean ticker, e.g. 000660")],
         confirmed_days: Annotated[
@@ -144,7 +148,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """
         return await _wrap(tools.get_investor_flow)(symbol, confirmed_days)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_daily_ohlcv(
         symbol: Annotated[str, Field(description="Six-digit Korean ticker")],
         days: Annotated[
@@ -157,7 +161,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
 
     # ---------------- secondary ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_orderbook(
         symbol: Annotated[str, Field(description="Six-digit Korean ticker")],
         depth: Annotated[int, Field(description="Number of price levels", ge=1, le=10)] = 10,
@@ -165,7 +169,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """Order book depth, including total bid and ask size and their ratio."""
         return await _wrap(tools.get_orderbook)(symbol, depth)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_index(
         code: Annotated[
             str,
@@ -185,7 +189,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """
         return await _wrap(tools.get_index)(code)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_overseas_quote(
         ticker: Annotated[str, Field(description="Overseas ticker, e.g. MU, NVDA, TSM")],
         exchange: Annotated[
@@ -203,7 +207,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
 
     # ---------------- optional ----------------
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_fx(
         pair: Annotated[str, Field(description="Currency pair; USDKRW by default")] = "USDKRW",
     ) -> dict[str, Any]:
@@ -214,7 +218,7 @@ def build_server(settings: Settings) -> tuple[FastMCP, KisClient]:
         """
         return await _wrap(tools.get_fx)(pair)
 
-    @mcp.tool
+    @mcp.tool(annotations=READ_ONLY)
     async def get_market_status() -> dict[str, Any]:
         """Whether the Korean market is currently open, closed or on holiday."""
         return await _wrap(tools.get_market_status)()
