@@ -35,7 +35,13 @@ CREATE INDEX IF NOT EXISTS snapshots_class ON snapshots (class, fetched_at);
 
 
 class SnapshotStore:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False) -> None:
+        if read_only:
+            # Creates nothing. A missing file raises sqlite3.OperationalError here; a file
+            # without the table, or a hot journal from an interrupted write, raises it at
+            # the first query.
+            self._db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(path)
         self._db.executescript(_SCHEMA)

@@ -13,14 +13,18 @@ prices, null result lists, option value codes and the both-bounds rule.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import pathlib
 import re
+import sqlite3
 import sys
 import tempfile
 import time
 from typing import Any
+
+from fastmcp import Client
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "src"))
@@ -285,6 +289,15 @@ async def main() -> int:
     none = build_stats(store, aspect="summary", character_class="소서리스")
     check("empty sample reported, not invented", none.get("kind") == "no_data")
     store.close()
+    reader = SnapshotStore(settings.snapshot_db, read_only=True)
+    read = build_stats(reader, aspect="summary", character_class="테스트직업")
+    check("read-only store reads", read.get("sample", {}).get("n") == 2, read.get("sample"))
+    try:
+        reader.save(doc, source="rankers")
+        check("read-only store refuses writes", False)
+    except sqlite3.OperationalError:
+        check("read-only store refuses writes", True)
+    reader.close()
 
     print("== throttle / cache")
     quota = MinuteQuota(2, max_wait=0.05)
@@ -330,6 +343,26 @@ async def main() -> int:
     ]
     check(f"all {len(listed)} tools carry readOnlyHint and the right openWorldHint",
           bool(listed) and not wrong, ", ".join(wrong))
+    await server_client.aclose()
+
+    # stats_builds with nothing collected answers no_data and creates no file.
+    missing = _TMP / "missing" / "snapshots.sqlite3"
+    mcp, server_client = build_server(dataclasses.replace(settings, snapshot_db=missing))
+    async with Client(mcp) as c:
+        result = (await c.call_tool("stats_builds", {})).structured_content or {}
+    check("stats_builds without a database answers no_data", result.get("kind") == "no_data", result)
+    check("stats_builds without a database creates nothing", not missing.parent.exists())
+    await server_client.aclose()
+
+    # A file without the table (e.g. 0 bytes) is read as nothing collected, not an error.
+    empty = _TMP / "empty.sqlite3"
+    empty.touch()
+    mcp, server_client = build_server(dataclasses.replace(settings, snapshot_db=empty))
+    async with Client(mcp) as c:
+        called = await c.call_tool("stats_builds", {}, raise_on_error=False)
+    result = called.structured_content or {}
+    check("stats_builds on an empty file answers no_data", not called.is_error and result.get("kind") == "no_data", result)
+    check("stats_builds on an empty file leaves it untouched", empty.stat().st_size == 0)
     await server_client.aclose()
 
     print()

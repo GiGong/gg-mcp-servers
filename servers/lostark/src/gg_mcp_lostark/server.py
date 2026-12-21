@@ -8,6 +8,7 @@ state; the only writes anywhere are the local snapshot database, and only the
 from __future__ import annotations
 
 import logging
+import sqlite3
 from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
@@ -25,7 +26,7 @@ from .craft import CraftService
 from .logging_setup import setup_logging
 from .market import MarketService
 from .snapshots import SnapshotStore
-from .stats import build_stats
+from .stats import build_stats, no_data
 
 logger = logging.getLogger(__name__)
 
@@ -448,19 +449,25 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
         """
 
         async def compute() -> dict[str, Any]:
-            store = SnapshotStore(settings.snapshot_db)
+            # Read-only: a database that is missing or not yet set up means nothing
+            # collected, not a file to create.
             try:
-                return build_stats(
-                    store,
-                    aspect=aspect,
-                    character_class=character_class,
-                    min_item_level=min_item_level,
-                    build=build,
-                    max_age_days=max_age_days,
-                    top=top,
-                )
-            finally:
-                store.close()
+                store = SnapshotStore(settings.snapshot_db, read_only=True)
+                try:
+                    return build_stats(
+                        store,
+                        aspect=aspect,
+                        character_class=character_class,
+                        min_item_level=min_item_level,
+                        build=build,
+                        max_age_days=max_age_days,
+                        top=top,
+                    )
+                finally:
+                    store.close()
+            except sqlite3.OperationalError as exc:
+                logger.warning("snapshot db not readable at %s: %s", settings.snapshot_db, exc)
+                return no_data({})
 
         return await run(compute)
 
