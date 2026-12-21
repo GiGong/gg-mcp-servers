@@ -61,6 +61,18 @@ def _split_effect(line: str) -> tuple[str, str]:
     return (match.group(1), match.group(2)) if match else (line, "")
 
 
+def no_data(classes_collected: dict[str, int]) -> dict[str, Any]:
+    return {
+        "error": True,
+        "kind": "no_data",
+        "message": (
+            "No collected snapshots match. Add names to the rankers file and run "
+            "`gg-mcp-lostark collect`."
+        ),
+        "classes_collected": classes_collected,
+    }
+
+
 def build_stats(
     store: SnapshotStore,
     *,
@@ -80,15 +92,7 @@ def build_stats(
         build=build,
     )
     if not rows:
-        return {
-            "error": True,
-            "kind": "no_data",
-            "message": (
-                "No collected snapshots match. Add names to the rankers file and run "
-                "`gg-mcp-lostark collect`."
-            ),
-            "classes_collected": store.classes(),
-        }
+        return no_data(store.classes())
 
     docs = [doc for doc, _ in rows]
     n = len(docs)
