@@ -52,7 +52,7 @@ The repository currently includes the following MCP servers.
 
 ## Install and run
 
-Python 3.11 or later and [uv](https://docs.astral.sh/uv/) are required. Run the following command from the repository root to install the uv workspace dependencies:
+Python 3.14 or later and [uv](https://docs.astral.sh/uv/) are required. Run the following command from the repository root to install the uv workspace dependencies:
 
 ```bash
 uv sync

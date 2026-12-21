@@ -2,7 +2,7 @@
 name = "gg-mcp-lostark"
 version = "0.1.0"
 description = "Read-only MCP server over the Lost Ark Open API"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "mcp-common",
     "fastmcp>=3.4",

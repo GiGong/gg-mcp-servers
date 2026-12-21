@@ -2,7 +2,7 @@
 name = "gg-mcp-stocks"
 version = "0.1.0"
 description = "Read-only MCP server over the Korea Investment & Securities (KIS) Open API"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "mcp-common",
     "fastmcp>=3.4",

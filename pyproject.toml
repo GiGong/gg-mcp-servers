@@ -2,7 +2,7 @@
 name = "gg-mcp-servers"
 version = "0.1.0"
 description = "A collection of self-hosted remote MCP servers"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = ["localauth", "mcp-common", "gg-mcp-stocks", "gg-mcp-lostark"]
 
 [tool.uv.workspace]
