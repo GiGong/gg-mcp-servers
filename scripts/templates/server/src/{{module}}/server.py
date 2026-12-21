@@ -28,7 +28,9 @@ def build_server(settings: Settings) -> FastMCP:
         auth=build_auth(settings),
     )
 
-    @mcp.tool
+    # readOnlyHint: the tool changes nothing. openWorldHint: it calls an external
+    # service. Clients use these to decide how much to confirm with the user.
+    @mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
     async def echo(
         text: Annotated[str, Field(description="Text to send back")],
     ) -> dict[str, Any]:
