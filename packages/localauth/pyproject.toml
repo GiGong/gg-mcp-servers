@@ -2,7 +2,7 @@
 name = "localauth"
 version = "0.1.0"
 description = "Passphrase-gated OAuth 2.1 authorization server for FastMCP, with no external IdP"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = ["fastmcp>=3.4"]
 
 [build-system]

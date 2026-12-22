@@ -1,4 +1,4 @@
-# Pinned from the dev venv (Python 3.13, uv) with: uv pip freeze --python .venv/bin/python
+# Pinned from the dev venv (Python 3.14, uv) with: uv pip freeze --python .venv/bin/python
 # Workspace (-e) lines removed. Used with: pip install -c constraints.txt -e packages/... -e servers/...
 aiofile==3.12.3
 annotated-types==0.8.0
@@ -13,7 +13,6 @@ cffi==2.1.1
 click==8.4.2
 cryptography==50.0.0
 cyclopts==4.22.5
-defusedxml==0.7.1
 dnspython==2.8.0
 docstring-parser==0.18.0
 email-validator==2.3.0

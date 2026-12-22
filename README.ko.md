@@ -54,7 +54,7 @@ flowchart LR
 
 ## 설치 및 실행
 
-Python 3.11 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 저장소 루트에서 다음 명령어로 uv 워크스페이스의 의존성을 설치합니다.
+Python 3.14 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 저장소 루트에서 다음 명령어로 uv 워크스페이스의 의존성을 설치합니다.
 
 ```bash
 uv sync
