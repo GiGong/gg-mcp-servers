@@ -6,7 +6,7 @@
 servers/*
 !servers/stocks/
 !servers/lostark/
-!scripts/
+!tests/
 **/.env
 **/.env.*
 **/local/

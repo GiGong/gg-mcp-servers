@@ -23,11 +23,8 @@ RUN pip install -c constraints.txt \
  && ln -s /secrets/.env ./servers/lostark/.env
 
 FROM base AS test
-COPY scripts ./scripts
-RUN python scripts/check_oauth.py \
- && python scripts/check_security.py \
- && python servers/stocks/check_parsing.py \
- && python servers/lostark/check_parsing.py
+COPY tests ./tests
+RUN python tests/run_all.py
 
 FROM base AS runtime
 RUN useradd --uid 1000 --user-group --no-create-home --shell /usr/sbin/nologin app

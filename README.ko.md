@@ -48,7 +48,8 @@ flowchart LR
 | --- | --- |
 | [`packages/localauth/`](packages/localauth/) | 외부 ID 제공자(IdP) 없이 고정 Bearer 토큰과 패스프레이즈 기반 OAuth 2.1을 지원하는 FastMCP용 인증 모듈 |
 | [`packages/mcp-common/`](packages/mcp-common/) | 이 저장소의 서버에서 공통으로 사용하는 설정, 인증(`localauth`), 로그 마스킹, `/healthz`, 서버 실행 코드 |
-| [`scripts/`](scripts/) | 인증·보안·연결 점검 스크립트와 서버 생성 스크립트(`add_server.py`) |
+| [`scripts/`](scripts/) | 서버 생성 스크립트(`add_server.py`)와 실행 중인 서버의 연결 점검 스크립트(`check_public.py`) |
+| [`tests/`](tests/) | 전체 점검 실행 스크립트(`run_all.py`)와 점검 항목 안내 |
 | [`deploy/`](deploy/) | `launchd`·`systemd` 서비스 등록 템플릿과 설치 스크립트, push 전 점검용 Git `pre-push` 훅 |
 | [`Dockerfile`](Dockerfile), [`docker/`](docker/) | 모든 서버를 포함하는 Docker 이미지의 빌드 설정과 사용 안내 |
 
@@ -140,15 +141,15 @@ OAuth 방식(`AUTH_MODE=oauth` 또는 `both`)을 사용하려면 `.env`에 `MCP_
 
 ## 점검
 
-다음 명령어로 OAuth 인증 흐름을 점검할 수 있습니다.
+다음 명령어로 전체 점검을 실행할 수 있습니다. API 키나 네트워크 연결은 필요하지 않습니다.
 
 ```bash
-uv run python scripts/check_oauth.py
+uv run python tests/run_all.py
 ```
 
-`scripts/check_oauth.py`는 인증 모듈만 적용한 서버에서 인증 흐름을 검증합니다.
+OAuth 인증 흐름, 인증 서버에 대한 공격, 서버 설정, 서버별 응답 처리를 검증합니다. 항목별 설명은 [`tests/README.md`](tests/README.md)를 참고해 주세요.
 
-보안 관련 동작은 [`scripts/check_security.py`](scripts/check_security.py), 서버의 요청·응답은 [`scripts/check_public.py`](scripts/check_public.py)로 점검합니다. `scripts/check_public.py`를 실행하려면 접속 가능한 서버 주소와 설정이 필요합니다.
+실행 중인 서버의 요청·응답은 [`scripts/check_public.py`](scripts/check_public.py)로 점검합니다. 접속 가능한 서버 주소와 설정이 필요합니다.
 
 외부 보안 검토는 받지 않았습니다. 중요한 서비스에 적용하기 전에는 코드를 직접 검토하는 것이 좋습니다.
 
@@ -176,7 +177,7 @@ uv run python scripts/add_server.py <이름>
 새 서버를 추가한 뒤에는 `uv sync`로 의존성을 설치합니다. 다음 항목은 직접 수정해야 합니다.
 
 - 이 문서의 서버 목록과 포트 표에 새 서버를 추가합니다.
-- 자격 증명 없이 실행할 수 있는 점검 스크립트가 있다면 [`.github/workflows/check.yml`](.github/workflows/check.yml)에 추가합니다.
+- 자격 증명 없이 실행할 수 있는 점검 스크립트가 있다면 `servers/<이름>/check_*.py`로 저장합니다. [`tests/run_all.py`](tests/run_all.py)와 CI가 자동으로 실행합니다.
 
 ## 라이선스
 

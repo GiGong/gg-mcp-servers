@@ -46,7 +46,8 @@ The repository currently includes the following MCP servers.
 | --- | --- |
 | [`packages/localauth/`](packages/localauth/) | Authentication module for FastMCP supporting static bearer tokens and passphrase-based OAuth 2.1 without an external identity provider (IdP) |
 | [`packages/mcp-common/`](packages/mcp-common/) | Shared code for this repository's servers: configuration, authentication (`localauth`), log masking, `/healthz`, and server startup |
-| [`scripts/`](scripts/) | Authentication, security, and connection checks, plus a server scaffolding script (`add_server.py`) |
+| [`scripts/`](scripts/) | A server scaffolding script (`add_server.py`) and a connection check for a running server (`check_public.py`) |
+| [`tests/`](tests/) | A script that runs every check (`run_all.py`) and a description of the checks |
 | [`deploy/`](deploy/) | `launchd` and `systemd` service templates, an installation script, and a Git `pre-push` hook for checks before pushing |
 | [`Dockerfile`](Dockerfile), [`docker/`](docker/) | Build configuration and usage instructions for a single Docker image containing all servers |
 
@@ -138,15 +139,15 @@ For remote MCP connections, see the official documentation for each service:
 
 ## Checks
 
-Check the OAuth flow with the following command:
+Run every check with the following command. No API keys or network access are needed:
 
 ```bash
-uv run python scripts/check_oauth.py
+uv run python tests/run_all.py
 ```
 
-`scripts/check_oauth.py` verifies the authentication flow against a server with only the authentication module configured.
+The checks cover the OAuth flow, attacks on the authorization server, server settings, and how each server handles responses. See [`tests/README.md`](tests/README.md) for details.
 
-Use [`scripts/check_security.py`](scripts/check_security.py) to check security behavior and [`scripts/check_public.py`](scripts/check_public.py) to check server requests and responses. `scripts/check_public.py` requires a reachable server address and its configuration.
+Use [`scripts/check_public.py`](scripts/check_public.py) to check the requests and responses of a running server. It requires a reachable server address and its configuration.
 
 The code has not undergone an external security review. Review it before using it for important services.
 
@@ -174,7 +175,7 @@ The script creates a server skeleton in `servers/<name>/` with configuration, st
 After adding a server, run `uv sync` to install its dependencies. Update the following manually:
 
 - Add the new server to the server list and port table in this document.
-- If the server has checks that can run without credentials, add them to [`.github/workflows/check.yml`](.github/workflows/check.yml).
+- If the server has checks that can run without credentials, save them as `servers/<name>/check_*.py`. [`tests/run_all.py`](tests/run_all.py) and CI pick them up.
 
 ## License
 

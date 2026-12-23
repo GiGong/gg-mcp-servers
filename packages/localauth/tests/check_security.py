@@ -1,15 +1,13 @@
 #!/usr/bin/env python
-"""Adversarial probe against packages/localauth and the mcp-common auth settings.
+"""Adversarial probe against packages/localauth.
 
 Attacks the authorization server the way someone who found the URL would, and
 asserts that each attempt fails. Server-agnostic and credential-free: it stands
-up a bare FastMCP server carrying only the auth provider, then checks the
-mcp-common settings guards: a plain-http issuer on a look-alike host, and
-AUTH_MODE=none on a public bind.
+up a bare FastMCP server carrying only the auth provider.
 
 Run this after touching localauth.
 
-    .venv/bin/python scripts/check_security.py
+    .venv/bin/python packages/localauth/tests/check_security.py
 
 Covered:
   - redirect_uri not registered  (open redirect / token exfiltration)
@@ -25,13 +23,13 @@ Covered:
   - redirect URI with userinfo, control or bidi characters in the client name
 """
 from __future__ import annotations
-import asyncio, base64, hashlib, os, secrets, sys, tempfile
+import asyncio, base64, hashlib, secrets, sys, tempfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx, uvicorn
 from fastmcp import FastMCP
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "localauth" / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from localauth import PassphraseOAuthProvider, passphrase_oauth
 
 PORT = 8811
@@ -305,65 +303,6 @@ async def probe():
         # 10. token entropy
         rep(OK, "Token entropy", "secrets.token_urlsafe(32) = 256 bits; stored as HMAC-SHA256 digest")
 
-def check_settings():
-    """Config guards in mcp-common: no server should start in an unsafe shape."""
-    from mcp_common.settings import ConfigError, is_loopback_http, load_server_settings
-
-    looks_local = ["http://localhost.example.com", "http://127.0.0.1.example.com",
-                   "http://localhost@evil.example", "https://localhost",
-                   "http://evil.example/http://localhost", "http://evil.example\\@localhost",
-                   "http://localhost#@evil.example", "http://localhost:abc",
-                   "http://user@localhost:8000", "http://localhost/?next=x"]
-    local = ["http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"]
-    wrong = [u for u in looks_local if is_loopback_http(u)] + \
-            [u for u in local if not is_loopback_http(u)]
-    if wrong:
-        rep(BAD, "Loopback check misjudges URLs", ", ".join(wrong))
-    else:
-        rep(OK, "Only real loopback URLs may use plain http",
-            "localhost.example.com and similar are rejected")
-
-    server_dir = Path(tempfile.mkdtemp()) / "servers" / "probe"
-    keys = ("AUTH_MODE", "MCP_HOST", "AUTH_NONE_ALLOW_REMOTE", "MCP_PUBLIC_URL",
-            "OAUTH_PASSPHRASE", "OAUTH_SIGNING_SECRET")
-    saved = {k: os.environ.get(k) for k in keys}
-
-    def starts(**env):
-        for k in keys:
-            os.environ.pop(k, None)
-        os.environ.update(env)
-        try:
-            load_server_settings("probe", server_dir, default_port=PORT)
-            return True
-        except ConfigError:
-            return False
-
-    try:
-        public_none = any(starts(AUTH_MODE="none", MCP_HOST=host) for host in ("0.0.0.0", "::", ""))
-        local_none = starts(AUTH_MODE="none", MCP_HOST="127.0.0.1")
-        opted_in = starts(AUTH_MODE="none", MCP_HOST="0.0.0.0", AUTH_NONE_ALLOW_REMOTE="true")
-        secrets_ = {"AUTH_MODE": "oauth", "OAUTH_PASSPHRASE": "p" * 20,
-                    "OAUTH_SIGNING_SECRET": "s" * 20}
-        lookalike_url = starts(MCP_PUBLIC_URL="http://localhost.example.com", **secrets_)
-        local_url = starts(MCP_PUBLIC_URL="http://127.0.0.1:8000", **secrets_)
-    finally:
-        for k, v in saved.items():
-            os.environ.pop(k, None)
-            if v is not None:
-                os.environ[k] = v
-    if not lookalike_url and local_url:
-        rep(OK, "OAuth refuses a plain-http issuer on a look-alike host")
-    else:
-        rep(BAD, "OAuth issuer check wrong",
-            f"look-alike accepted={lookalike_url}, loopback accepted={local_url}")
-    if not public_none and local_none and opted_in:
-        rep(OK, "AUTH_MODE=none refuses a public bind without an explicit opt-in",
-            "0.0.0.0, :: and an empty host all refused")
-    else:
-        rep(BAD, "AUTH_MODE=none bind check wrong",
-            f"0.0.0.0={public_none}, 127.0.0.1={local_none}, opted in={opted_in}")
-
-
 def main():
     global store_path, provider
     tmp = Path(tempfile.mkdtemp()); store_path = tmp / "oauth.json"
@@ -393,7 +332,6 @@ def main():
 
     print("\nlocalauth adversarial probe\n" + "-" * 62)
     asyncio.run(go())
-    check_settings()
     print("-"*62)
     issues = sum(1 for lv, _ in findings if lv == BAD)
     notes = sum(1 for lv, _ in findings if lv == WARN)
