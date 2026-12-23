@@ -11,10 +11,11 @@
 #      GitHub can block this server-side, but only for addresses registered to
 #      your account. An address already claimed by a *different* GitHub account
 #      cannot be registered, so it cannot be protected that way.
-#      Commits already on a remote (other people's work, web merges) are not
-#      checked: only the commits this push would add.
+#      Commits the destination already has (other people's work, web merges)
+#      are not checked: only the commits this push would add.
 #
-#   2. The commit message, the changed paths and the added lines against
+#   2. The commit message, the names in it, the changed paths and the added lines,
+#      plus tag messages and the names of the pushed branches and tags, against
 #      hooks.blockedEmails, hooks.blockedPatterns and a few built-in secret
 #      shapes (JWTs, private key blocks). Use blockedPatterns for things that
 #      must never be published but are not secrets in the usual sense: real
@@ -89,45 +90,137 @@ while IFS= read -r line; do
   [[ -n "$line" ]] && ROOTS+=("$line")
 done < <(git config --get-all hooks.allowedRoots 2>/dev/null || true)
 
-ZERO="0000000000000000000000000000000000000000"
 email_hit=0
 content_hit=0
 root_hit=0
+loaded=0
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
-  [[ "$local_sha" == "$ZERO" ]] && continue   # branch deletion
+# Refs could be replaced locally (git replace); a push sends the originals.
+export GIT_NO_REPLACE_OBJECTS=1
+
+# Commits the destination already has cannot be exposed by this push, so they are
+# not checked. Ask the destination itself: remote-tracking refs may be stale, belong
+# to another remote, or come from a fetch URL that differs from the push URL. If it
+# cannot be read, refuse.
+#
+# git hands over the final push URL. ls-remote would rewrite it again (insteadOf)
+# or take it for a remote's name, and then read some other repository; the pin
+# keeps the URL as it is, and --get-url confirms that.
+remote_url="${2:-}"
+published=""
+ask_destination() {
+  PIN_URL="$remote_url" git --config-env="url.$remote_url.insteadOf=PIN_URL" ls-remote "$@" </dev/null
+}
+load_published() {
+  local tips
+  if [[ -z "$remote_url" || "$(ask_destination --get-url -- "$remote_url")" != "$remote_url" ]] ||
+     ! tips="$(ask_destination -- "$remote_url" 'refs/heads/*' 'refs/tags/*')"; then
+    echo "pre-push: cannot read the branches and tags of the destination; refusing" >&2
+    echo "          (no access, or a url.*.insteadOf setting that rewrites its whole URL)" >&2
+    return 1
+  fi
+  # Keep only branch and tag tips that exist locally, peeled to commits.
+  published="$(awk '$2 ~ /^refs\/(heads|tags)\// { print $1 "^{commit}" }' <<< "$tips" \
+    | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype) %(objectname)' \
+    | awk '$1 == "commit" { print "^" $2 }')"
+}
+
+# The commits reachable from $1 that the destination does not have yet.
+# $2 is the destination's current value of the ref, or zeros.
+new_commits() {
+  local old=""
+  if [[ ! "$2" =~ ^0+$ ]] && GIT_NO_LAZY_FETCH=1 git cat-file -e "$2^{commit}" 2>/dev/null; then
+    old="^$2"
+  fi
+  printf '%s\n' "$1" $old $published | git rev-list --stdin
+}
+
+# git log for one commit, unaffected by settings that change its output.
+show() { git -c log.showSignature=false log -1 --encoding=UTF-8 "$@"; }
+
+content="$(mktemp "${TMPDIR:-/tmp}/pre-push.XXXXXX")" || exit 1
+trap 'rm -f "$content"' EXIT
+
+# Check the text in $content; $1 says where it comes from. Bytes, not characters:
+# a file may be binary or in another encoding.
+check_content() {
+  local pattern shape
+  for pattern in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
+    if LC_ALL=C grep -aqiF -e "$pattern" "$content"; then
+      echo "pre-push: blocked text in $1" >&2
+      echo "          matched: $pattern" >&2
+      content_hit=1
+    fi
+  done
+  for shape in "${SECRET_SHAPES[@]}"; do
+    if LC_ALL=C grep -aqE -e "$shape" "$content"; then
+      echo "pre-push: secret-looking text in $1" >&2
+      echo "          matched shape: $shape" >&2
+      content_hit=1
+    fi
+  done
+}
+
+while IFS= read -r line; do
+  [[ -z "$line" ]] && continue
+  # "<local ref> <local sha> <remote ref> <remote sha>". The local ref may contain
+  # spaces (git push origin ':/some message:refs/heads/x'), so read from the end.
+  rsha="${line##* }"; line="${line% *}"
+  rref="${line##* }"; line="${line% *}"
+  lsha="${line##* }"
+  if [[ ! "$lsha" =~ ^[0-9a-f]{40,64}$ || ! "$rsha" =~ ^[0-9a-f]{40,64}$ ]]; then
+    echo "pre-push: cannot read what is being pushed; refusing" >&2
+    exit 1
+  fi
+  [[ "$lsha" =~ ^0+$ ]] && continue   # branch or tag deletion
+
+  printf '%s\n' "$rref" > "$content" || exit 1
+  check_content "the name $rref"
+
+  # Annotated tags (one may point at another): the message and the tagger.
+  object="$lsha"
+  while [[ "$(git cat-file -t "$object" 2>/dev/null)" == tag ]]; do
+    git cat-file tag "$object" > "$content" || exit 1
+    check_content "tag ${object:0:8}"
+    object="$(git cat-file tag "$object" | sed -n -e '/^$/q' -e 's/^object //p')"
+  done
+  if [[ "$(git cat-file -t "$object" 2>/dev/null)" != commit ]]; then
+    echo "pre-push: $rref does not point at a commit; refusing, its content is not checked" >&2
+    exit 1
+  fi
 
   if [[ ${#ROOTS[@]} -gt 0 ]]; then
-    for root in $(git rev-list --max-parents=0 "$local_sha" 2>/dev/null); do
+    for root in $(git rev-list --max-parents=0 "$lsha" 2>/dev/null); do
       ok=0
       for allowed in "${ROOTS[@]}"; do
         [[ "$root" == "$allowed"* ]] && ok=1
       done
       if [[ $ok -eq 0 ]]; then
-        echo "pre-push: $_local_ref starts from a root not on hooks.allowedRoots" >&2
+        echo "pre-push: $rref starts from a root not on hooks.allowedRoots" >&2
         echo "          root: ${root:0:12}" >&2
         root_hit=1
       fi
     done
   fi
 
-  if [[ "$remote_sha" == "$ZERO" ]]; then
-    # New branch: inspect every commit not already reachable from another ref.
-    range="$local_sha --not --remotes"
-  else
-    range="$remote_sha..$local_sha"
+  if [[ $loaded -eq 0 ]]; then
+    load_published || exit 1
+    loaded=1
+  fi
+  if ! revs="$(new_commits "$lsha" "$rsha")"; then
+    echo "pre-push: cannot list the commits to push for ${lsha:0:8}; refusing" >&2
+    exit 1
   fi
 
-  # shellcheck disable=SC2086
-  for sha in $(git rev-list $range 2>/dev/null); do
+  for sha in $revs; do
     short="${sha:0:8}"
-    subject="$(git log -1 --format=%s "$sha")"
+    subject="$(show --format=%s "$sha")"
 
-    identity="$(git log -1 --format='%ae %ce' "$sha")"
+    identity="$(show --format='%ae %ce' "$sha")"
     if [[ ${#ALLOWED[@]} -gt 0 ]]; then
       for who in author committer; do
         if [[ $who == author ]]; then fmt=%ae; else fmt=%ce; fi
-        addr="$(git log -1 --format="$fmt" "$sha" | lower)"
+        addr="$(show --format="$fmt" "$sha" | lower)"
         ok=0
         for allowed in "${ALLOWED[@]}"; do
           [[ "$addr" == "$allowed" ]] && ok=1
@@ -147,31 +240,27 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
       fi
     done
 
-    # What this commit would publish: its message, the paths it touches and
-    # the lines it adds. Removed lines are not new exposure.
+    # What this commit would publish: its names and message, signed tags it
+    # merged, the paths it touches and the lines it adds. Removed lines are not new
+    # exposure.
     # core.quotePath=false: otherwise non-ASCII paths print as octal escapes
     # and a name like 홍길동.json would never match.
-    content="$(
-      git log -1 --format=%B "$sha"
-      git -c core.quotePath=false diff-tree --root -r -m --no-commit-id --name-only "$sha"
-      git -c core.quotePath=false diff-tree --root -m -p -U0 --no-color --no-commit-id "$sha" \
-        | grep '^+' | grep -v '^+++'
-    )"
-
-    for pattern in ${PATTERNS[@]+"${PATTERNS[@]}"}; do
-      if grep -qiF -- "$pattern" <<< "$content"; then
-        echo "pre-push: blocked text in $short ($subject)" >&2
-        echo "          matched: $pattern" >&2
-        content_hit=1
-      fi
-    done
-    for shape in "${SECRET_SHAPES[@]}"; do
-      if grep -qE -- "$shape" <<< "$content"; then
-        echo "pre-push: secret-looking text in $short ($subject)" >&2
-        echo "          matched shape: $shape" >&2
-        content_hit=1
-      fi
-    done
+    # --text: attributes such as -diff or binary must not hide a file. Dropping the
+    # NUL bytes keeps awk from cutting lines short and makes UTF-16 text readable.
+    if ! {
+      show --format='%an%n%cn%n%B' "$sha" &&
+      git cat-file commit "$sha" \
+        | LC_ALL=C awk '/^$/ { body = 1 } body { next }
+            /^mergetag / { tag = 1; next } /^ / { if (tag) print; next } { tag = 0 }' &&
+      git -c core.quotePath=false diff-tree --root -r -m --no-commit-id --name-only "$sha" &&
+      git -c core.quotePath=false diff-tree --root -m -p -U0 --text --no-color --no-commit-id "$sha" \
+        | LC_ALL=C tr -d '\000' \
+        | LC_ALL=C awk '/^diff / { hunk = 0 } hunk && /^\+/ { print } /^@@/ { hunk = 1 }'
+    } > "$content"; then
+      echo "pre-push: cannot read commit $short; refusing" >&2
+      exit 1
+    fi
+    check_content "$short ($subject)"
   done
 done
 
@@ -184,6 +273,12 @@ Fix the identity, then rewrite the offending commits:
 
   git config user.email "your-public@example.com"
   git rebase -i --root --exec 'git commit --amend --no-edit --reset-author'
+
+Then read the messages as well: a Signed-off-by line keeps the old address.
+
+If the commits are not yours to rewrite, for example other people's or the squash
+merges GitHub made, the destination does not have them yet. Update it first (sync
+a fork), or, when moving to a new repository, check them and use --no-verify.
 EOF
 fi
 
