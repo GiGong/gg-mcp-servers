@@ -32,7 +32,7 @@ With `AUTH_MODE=none` the server refuses to start on `0.0.0.0`. Set `AUTH_NONE_A
 ## Build and check
 
 ```bash
-docker build --target test .        # runs check_oauth, check_security, check_parsing
+docker build --target test .        # runs tests/run_all.py
 docker build -t gg-mcp-servers .
 ```
 

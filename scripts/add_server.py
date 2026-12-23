@@ -193,7 +193,7 @@ Next:
 
 Then replace the echo tool in servers/{name}/src/{values['module']}/server.py,
 add the server to the server and port tables in README.md and README.ko.md, and
-add any checks that need no credentials to .github/workflows/check.yml."""
+save any checks that need no credentials as servers/{name}/check_*.py."""
     )
     return 0
 

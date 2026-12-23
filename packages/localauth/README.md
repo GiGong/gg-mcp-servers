@@ -142,6 +142,6 @@ The code has not undergone an external security review. Review it before using i
 Run the OAuth and security checks from the GG-MCP-Servers repository root:
 
 ```bash
-uv run python scripts/check_oauth.py
-uv run python scripts/check_security.py
+uv run python packages/localauth/tests/check_oauth.py
+uv run python packages/localauth/tests/check_security.py
 ```

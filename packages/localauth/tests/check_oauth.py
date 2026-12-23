@@ -6,7 +6,7 @@ carries only the auth provider, so it verifies localauth rather than any
 particular MCP server. Reproduces the exact path Claude.ai takes:
 DCR -> authorize -> passphrase -> code -> token -> MCP call.
 
-    .venv/bin/python scripts/check_oauth.py
+    .venv/bin/python packages/localauth/tests/check_oauth.py
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import uvicorn
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "localauth" / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from localauth import PassphraseOAuthProvider  # noqa: E402
 

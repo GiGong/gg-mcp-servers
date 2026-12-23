@@ -144,6 +144,6 @@ sequenceDiagram
 GG-MCP-Servers 저장소 루트에서 다음 명령어로 OAuth 인증 흐름과 보안 관련 동작을 점검할 수 있습니다.
 
 ```bash
-uv run python scripts/check_oauth.py
-uv run python scripts/check_security.py
+uv run python packages/localauth/tests/check_oauth.py
+uv run python packages/localauth/tests/check_security.py
 ```
