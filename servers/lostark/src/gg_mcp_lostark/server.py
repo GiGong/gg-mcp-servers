@@ -37,8 +37,8 @@ SERVER_INSTRUCTIONS = """\
 Read-only Lost Ark (KR) data from the official Lost Ark Open API.
 
 Coverage
-  - Characters: profile, gear, accessories, engravings, gems, cards, skills,
-    ark passive, ark grid, roster (other characters on the same account)
+  - Characters: profile, gear, engravings, gems, skills, ark passive, ark grid,
+    roster (other characters on the same account)
   - Market (거래소): materials and life-skill goods, current prices, 14-day history
   - Build statistics over a locally collected sample
 
@@ -48,8 +48,18 @@ How to work
     detail='brief' | 'standard' | 'full'. Detail calls reuse the cached
     character, so they cost no API quota.
   - The API allows 100 requests per minute. Prefer cached data; pass
-    refresh=true only when the user needs the latest state. Every response has
-    `cache.age_sec` and most have `quota.remaining`.
+    refresh=true only when the user needs the latest state. Responses with
+    game data carry `cache.age_sec`, and most have `quota.remaining`.
+
+Terms
+  - refine = 재련 step (weapon, armour, 완갑, 허리띠). infusion = 마력 주입 phase,
+    위상 (accessories, 팔찌, 인장, 성물). polish = 연마 step (any of these).
+    One-line gear summaries read "+25 연마3" and "위상7 연마3".
+  - A gem's effect depends on the skill slot it sits in: 피해 (damage) or
+    가속 (cooldown).
+  - The game changed with Lost Ark Part 2, and so did the API. Cards, skill
+    runes, ability stones, gear quality and the auction house are not
+    available. Say so when asked; do not fill them in from older knowledge.
 
 How to read the responses
   - Market prices are per bundle (`bundle_count`, often 100 for materials).
@@ -67,12 +77,9 @@ Section = Literal[
     "stats",
     "equipment",
     "accessories",
-    "bracelet",
-    "ability_stone",
     "misc_equipment",
     "engravings",
     "gems",
-    "cards",
     "skills",
     "arkpassive",
     "arkgrid",
@@ -132,9 +139,9 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
     async def character_overview(name: CharacterName, refresh: Refresh = False) -> dict[str, Any]:
         """One-screen summary of a character (about 2 KB).
 
-        Class, item level, combat power, build, combat stats, ark passive,
-        one line per gear piece and accessory, bracelet, ability stone,
-        engravings, gem summary, card sets, ark grid cores and invested skills.
+        Class, item level, combat power, build, combat stats, ark passive, one
+        line per gear piece, engravings, gem summary, ark grid cores and
+        invested skills.
         Use character_detail to drill into any part.
         """
         return await run(armory.overview, name, refresh=refresh)
@@ -146,8 +153,9 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             list[Section],
             Field(
                 description=(
-                    "Parts to return. equipment = weapon and armour; accessories = necklace, "
-                    "earrings, rings; misc_equipment = compass, charm and the like."
+                    "Parts to return. equipment = weapon, armour, 완갑, 허리띠 (refined gear); "
+                    "accessories = necklace, earrings, rings, 팔찌, 인장, 성물 (infused gear); "
+                    "misc_equipment = 보주 and anything else."
                 ),
                 min_length=1,
             ),
@@ -163,11 +171,11 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             list[str] | None,
             Field(
                 description="Keep only items whose slot or name contains any of these, "
-                "e.g. ['무기'], ['스킬 이름'], ['깨달음']"
+                "e.g. ['무기'], ['팔찌'], ['스킬 이름']"
             ),
         ] = None,
         invested_only: Annotated[
-            bool, Field(description="skills: only skills with points, tripods or a rune")
+            bool, Field(description="skills: only skills with points, tripods or a gem")
         ] = True,
         refresh: Refresh = False,
     ) -> dict[str, Any]:
