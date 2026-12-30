@@ -99,8 +99,6 @@ Aspect = Literal[
     "gems",
     "stats",
     "accessories",
-    "bracelet",
-    "cards",
     "arkgrid",
     "equipment",
 ]
@@ -277,8 +275,8 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
         aspect: Annotated[
             Aspect,
             Field(
-                description="summary, build, arkpassive, engravings, skills, gems, stats, "
-                "accessories, bracelet, cards, arkgrid, equipment"
+                description="What to aggregate. accessories covers infusion and polish; "
+                "equipment covers refine and polish."
             ),
         ] = "summary",
         min_item_level: Annotated[float | None, Field(description="Only characters at or above")] = None,

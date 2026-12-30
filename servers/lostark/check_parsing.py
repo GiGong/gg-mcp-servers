@@ -48,7 +48,7 @@ from gg_mcp_lostark.config import load_settings  # noqa: E402
 from gg_mcp_lostark.market import MarketService  # noqa: E402
 from gg_mcp_lostark.server import build_server  # noqa: E402
 from gg_mcp_lostark.snapshots import SnapshotStore  # noqa: E402
-from gg_mcp_lostark.stats import build_stats  # noqa: E402
+from gg_mcp_lostark.stats import ASPECTS, build_stats  # noqa: E402
 from gg_mcp_lostark.throttle import MinuteQuota, QuotaExhausted  # noqa: E402
 
 PASS = "\033[32m PASS\033[0m"
@@ -284,6 +284,20 @@ async def main() -> int:
     check("stats over latest snapshot per name", summary.get("sample", {}).get("n") == 2, summary.get("sample"))
     skills = build_stats(store, aspect="skills", character_class="테스트직업")
     check("skill usage computed", skills.get("skills") and skills["skills"][0]["pct"] == 100.0, skills.get("skills", [])[:1])
+    for aspect in ASPECTS:
+        result = build_stats(store, aspect=aspect, character_class="테스트직업")
+        check(f"aspect {aspect} answers", not result.get("error") and len(result) > 4, result)
+    acc = build_stats(store, aspect="accessories", character_class="테스트직업")
+    power = next(e for e in acc["infusion_effects"]["effects"] if e["effect"] == "스킬 위력")
+    check("an effect rolled twice on one piece counts the piece once", power["pct_of_pieces_with_effects"] == round(4 / 6 * 100, 1), power)
+    check("effect shares come with their denominator", (acc["infusion_effects"]["pieces"], acc["infusion_effects"]["pieces_with_effects"]) == (16, 12), acc["infusion_effects"])
+    check("unpolished pieces count as 0", acc["polish"]["n"] == 16 and acc["polish"]["min"] == 0, acc["polish"])
+    store.save({**doc, "profile": {**doc["profile"], "name": "예전캐릭터"}}, source="rankers")
+    with sqlite3.connect(settings.snapshot_db) as db:
+        db.execute("UPDATE snapshots SET doc = json_remove(doc, '$.format') WHERE name = '예전캐릭터'")
+    db.close()
+    check("snapshots in an older format are ignored", build_stats(store, aspect="summary", character_class=None)["sample"]["n"] == 2)
+    check("a character known only in the older format is due again", store.last_fetched("예전캐릭터") is None)
     none = build_stats(store, aspect="summary", character_class="소서리스")
     check("empty sample reported, not invented", none.get("kind") == "no_data")
     store.close()
@@ -346,6 +360,7 @@ async def main() -> int:
     # The lists a model picks from must match what the code accepts.
     params = {t.name: t.parameters["properties"] for t in listed}
     check("character_detail offers exactly the known sections", params["character_detail"]["sections"]["items"]["enum"] == list(SECTIONS), params["character_detail"]["sections"])
+    check("stats_builds offers exactly the known aspects", params["stats_builds"]["aspect"]["enum"] == list(ASPECTS), params["stats_builds"]["aspect"])
     prices_tool = next(t for t in listed if t.name == "market_prices")
     check("market_prices names its presets", all(p in (prices_tool.description or "") for p in market.presets()), prices_tool.description)
 
