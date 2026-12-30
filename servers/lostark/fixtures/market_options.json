@@ -1,11 +1,6 @@
 {
  "Categories": [
   {
-   "Subs": [],
-   "Code": 10100,
-   "CodeName": "장비 상자"
-  },
-  {
    "Subs": [
     {
      "Code": 20005,
@@ -60,15 +55,7 @@
    "Subs": [
     {
      "Code": 50010,
-     "CodeName": "재련 재료"
-    },
-    {
-     "Code": 50020,
-     "CodeName": "재련 추가 재료"
-    },
-    {
-     "Code": 51000,
-     "CodeName": "기타 재료"
+     "CodeName": "슬롯 성장 재료"
     },
     {
      "Code": 51100,
@@ -80,7 +67,7 @@
     }
    ],
    "Code": 50000,
-   "CodeName": "강화 재료"
+   "CodeName": "성장 재료"
   },
   {
    "Subs": [
@@ -110,36 +97,7 @@
    "CodeName": "요리"
   },
   {
-   "Subs": [
-    {
-     "Code": 90200,
-     "CodeName": "식물채집 전리품"
-    },
-    {
-     "Code": 90300,
-     "CodeName": "벌목 전리품"
-    },
-    {
-     "Code": 90400,
-     "CodeName": "채광 전리품"
-    },
-    {
-     "Code": 90500,
-     "CodeName": "수렵 전리품"
-    },
-    {
-     "Code": 90600,
-     "CodeName": "낚시 전리품"
-    },
-    {
-     "Code": 90700,
-     "CodeName": "고고학 전리품"
-    },
-    {
-     "Code": 90800,
-     "CodeName": "기타"
-    }
-   ],
+   "Subs": [],
    "Code": 90000,
    "CodeName": "생활"
   },
@@ -196,13 +154,26 @@
   },
   {
    "Subs": [],
-   "Code": 170000,
-   "CodeName": "기타"
+   "Code": 210000,
+   "CodeName": "보석"
   },
   {
-   "Subs": [],
-   "Code": 220000,
-   "CodeName": "보석 상자"
+   "Subs": [
+    {
+     "Code": 250010,
+     "CodeName": "목걸이"
+    },
+    {
+     "Code": 250020,
+     "CodeName": "귀걸이"
+    },
+    {
+     "Code": 250030,
+     "CodeName": "반지"
+    }
+   ],
+   "Code": 250000,
+   "CodeName": "주문서"
   }
  ],
  "ItemGrades": [
@@ -246,6 +217,7 @@
   "블래스터",
   "스카우터",
   "건슬링어",
+  "트레이서",
   "도화가",
   "기상술사",
   "환수사",

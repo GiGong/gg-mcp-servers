@@ -6,6 +6,9 @@ names the operator lists in the rankers file and collects with
 
 The database is made of other players' character names; keep it out of version
 control (the default location, servers/lostark/local/, is gitignored).
+
+Each document records the format it was parsed in. Rows in another format are
+ignored, so statistics never mix fields that meant something else.
 """
 
 from __future__ import annotations
@@ -15,6 +18,10 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+
+# Raise this when Armory.snapshot_doc() changes shape.
+SNAPSHOT_FORMAT = 2
+_CURRENT = f"json_extract(doc, '$.format') = {SNAPSHOT_FORMAT}"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -64,13 +71,13 @@ class SnapshotStore:
                     profile.get("build"),
                     source,
                     time.time(),
-                    json.dumps(doc, ensure_ascii=False),
+                    json.dumps({**doc, "format": SNAPSHOT_FORMAT}, ensure_ascii=False),
                 ),
             )
 
     def last_fetched(self, name: str) -> float | None:
         row = self._db.execute(
-            "SELECT MAX(fetched_at) FROM snapshots WHERE name = ?", (name,)
+            f"SELECT MAX(fetched_at) FROM snapshots WHERE name = ? AND {_CURRENT}", (name,)
         ).fetchone()
         return row[0] if row and row[0] is not None else None
 
@@ -86,11 +93,11 @@ class SnapshotStore:
         """The newest snapshot per character that passes the filters."""
         since = time.time() - max_age_days * 86_400 if max_age_days else None
         rows = self._db.execute(
-            """
+            f"""
             SELECT s.doc, s.fetched_at
               FROM snapshots s
               JOIN (SELECT name, MAX(fetched_at) AS newest
-                      FROM snapshots WHERE source = ? GROUP BY name) m
+                      FROM snapshots WHERE source = ? AND {_CURRENT} GROUP BY name) m
                 ON s.name = m.name AND s.fetched_at = m.newest
              WHERE s.source = ?
                AND (? IS NULL OR s.class = ?)
@@ -115,7 +122,7 @@ class SnapshotStore:
 
     def classes(self, *, source: str = "rankers") -> dict[str, int]:
         rows = self._db.execute(
-            "SELECT class, COUNT(DISTINCT name) FROM snapshots WHERE source = ? GROUP BY class",
+            f"SELECT class, COUNT(DISTINCT name) FROM snapshots WHERE source = ? AND {_CURRENT} GROUP BY class",
             (source,),
         ).fetchall()
         return {cls or "?": count for cls, count in rows}

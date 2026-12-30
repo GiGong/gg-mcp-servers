@@ -2,9 +2,8 @@
 
 A tooltip is a JSON string of `Element_NNN` objects, each `{type, value}`, with
 game markup inside the values. Element numbering differs between items of the
-same kind (the ark passive points box is Element_009 on a helmet and
-Element_007 on a necklace) and slots can be null, so nothing here addresses an
-element by number. Look-ups go by element type and by the label text inside it.
+same kind and slots can be null, so nothing here addresses an element by
+number. Look-ups go by element type and by the label text inside it.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from .fields import clean, integer, lines
+from .fields import clean, lines
 
 _ORDER = re.compile(r"(\d+)$")
 
@@ -54,7 +53,7 @@ def parse(raw: Any) -> list[Element]:
 
 
 def part_boxes(elements: list[Element]) -> dict[str, list[str]]:
-    """ItemPartBox label -> body lines, e.g. {"연마 효과": ["추가 피해 +1.60%", ...]}."""
+    """ItemPartBox label -> body lines, e.g. {"[연마] 5단계": ["무기 공격력 +0.30%", ...]}."""
     out: dict[str, list[str]] = {}
     for element in elements:
         if element.type != "ItemPartBox" or not isinstance(element.value, dict):
@@ -74,26 +73,20 @@ def texts(elements: list[Element]) -> list[str]:
 
 
 def title(elements: list[Element]) -> dict[str, Any]:
-    """The ItemTitle box: grade/kind line, level line and quality (None if n/a)."""
+    """The ItemTitle box: grade/kind line, and level line."""
     for element in elements:
         if element.type == "ItemTitle" and isinstance(element.value, dict):
             value = element.value
-            quality = integer(value.get("qualityValue"))
             return {
                 "kind": clean(value.get("leftStr0")),
                 "level_line": clean(value.get("leftStr2")),
-                "quality": quality if quality is not None and quality >= 0 else None,
             }
     return {}
 
 
-def indent_groups(elements: list[Element]) -> dict[str, list[tuple[str, str]]]:
-    """IndentStringGroup topStr -> [(raw markup, cleaned text)].
-
-    The raw markup is kept because some meaning lives only in colour, e.g. the
-    red penalty engraving on an ability stone.
-    """
-    out: dict[str, list[tuple[str, str]]] = {}
+def indent_groups(elements: list[Element]) -> dict[str, list[str]]:
+    """IndentStringGroup topStr -> body lines."""
+    out: dict[str, list[str]] = {}
     for element in elements:
         if element.type != "IndentStringGroup" or not isinstance(element.value, dict):
             continue
@@ -104,9 +97,9 @@ def indent_groups(elements: list[Element]) -> dict[str, list[tuple[str, str]]]:
             content = group.get("contentStr")
             entries = content.values() if isinstance(content, dict) else []
             for entry in entries:
-                raw = entry.get("contentStr") if isinstance(entry, dict) else entry
-                if raw:
-                    out.setdefault(top, []).append((str(raw), clean(raw) or ""))
+                text = clean(entry.get("contentStr") if isinstance(entry, dict) else entry)
+                if text:
+                    out.setdefault(top, []).append(text)
     return out
 
 
@@ -139,8 +132,6 @@ def flatten(elements: list[Element]) -> list[str]:
         if kind == "ItemTitle" and isinstance(value, dict):
             info = title([element])
             out.extend(x for x in (info.get("kind"), info.get("level_line")) if x)
-            if info.get("quality") is not None:
-                out.append(f"품질 {info['quality']}")
         elif kind == "CommonSkillTitle" and isinstance(value, dict):
             out.extend(
                 x
@@ -162,7 +153,7 @@ def flatten(elements: list[Element]) -> list[str]:
             for top, entries in indent_groups([element]).items():
                 if top:
                     out.append(f"[{top}]")
-                out.extend(text for _, text in entries if text)
+                out.extend(entries)
         elif kind == "TripodSkillCustom" and isinstance(value, dict):
             for slot in value.values():
                 if isinstance(slot, dict) and not slot.get("lock"):

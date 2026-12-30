@@ -1,0 +1,131 @@
+{
+ "50000": [
+  {
+   "Id": 1001,
+   "Name": "테스트 성장 재료",
+   "Grade": "일반",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 100,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 200.0,
+   "RecentPrice": 200,
+   "CurrentMinPrice": 200
+  },
+  {
+   "Id": 1002,
+   "Name": "테스트 젬",
+   "Grade": "고급",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": 0,
+   "YDayAvgPrice": 0.0,
+   "RecentPrice": 10,
+   "CurrentMinPrice": 10
+  },
+  {
+   "Id": 1003,
+   "Name": "테스트 젬",
+   "Grade": "희귀",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": 0,
+   "YDayAvgPrice": 30.0,
+   "RecentPrice": 30,
+   "CurrentMinPrice": 30
+  }
+ ],
+ "210000": [
+  {
+   "Id": 2001,
+   "Name": "1레벨 광휘의 보석",
+   "Grade": "유물",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 100.0,
+   "RecentPrice": 100,
+   "CurrentMinPrice": 100
+  },
+  {
+   "Id": 2009,
+   "Name": "9레벨 광휘의 보석",
+   "Grade": "유물",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 900.0,
+   "RecentPrice": 900,
+   "CurrentMinPrice": 900
+  },
+  {
+   "Id": 2010,
+   "Name": "10레벨 광휘의 보석",
+   "Grade": "고대",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 1000.0,
+   "RecentPrice": 1000,
+   "CurrentMinPrice": 1000
+  },
+  {
+   "Id": 2011,
+   "Name": "11레벨 광휘의 보석",
+   "Grade": "고대",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 1100.0,
+   "RecentPrice": 1100,
+   "CurrentMinPrice": 1100
+  }
+ ],
+ "250000": [
+  {
+   "Id": 3001,
+   "Name": "테스트 주문서",
+   "Grade": "고대",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": 2,
+   "YDayAvgPrice": 300.0,
+   "RecentPrice": 300,
+   "CurrentMinPrice": 300
+  },
+  {
+   "Id": 3001,
+   "Name": "테스트 주문서",
+   "Grade": "고대",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": 1,
+   "YDayAvgPrice": 200.0,
+   "RecentPrice": 200,
+   "CurrentMinPrice": 200
+  },
+  {
+   "Id": 3001,
+   "Name": "테스트 주문서",
+   "Grade": "고대",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 1,
+   "TradeRemainCount": 0,
+   "YDayAvgPrice": 100.0,
+   "RecentPrice": 100,
+   "CurrentMinPrice": 100
+  }
+ ],
+ "90000": [
+  {
+   "Id": 4001,
+   "Name": "생명의 결정 ",
+   "Grade": "희귀",
+   "Icon": "https://cdn-lostark.game.onstove.com/efui_iconatlas/test/test_1.png",
+   "BundleCount": 100,
+   "TradeRemainCount": null,
+   "YDayAvgPrice": 50.0,
+   "RecentPrice": 50,
+   "CurrentMinPrice": 50
+  }
+ ]
+}

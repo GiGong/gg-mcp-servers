@@ -27,12 +27,9 @@ SECTIONS = (
     "stats",
     "equipment",
     "accessories",
-    "bracelet",
-    "ability_stone",
     "misc_equipment",
     "engravings",
     "gems",
-    "cards",
     "skills",
     "arkpassive",
     "arkgrid",
@@ -42,34 +39,35 @@ SECTIONS = (
 )
 DETAIL_LEVELS = ("brief", "standard", "full")
 
-ARMOR_SLOTS = ("무기", "투구", "상의", "하의", "장갑", "어깨")
-ACCESSORY_SLOTS = ("목걸이", "귀걸이", "반지")
-BRACELET_SLOT = "팔찌"
-STONE_SLOT = "어빌리티 스톤"
-COMBAT_STATS = ("치명", "특화", "제압", "신속", "인내", "숙련")
+# Gear that is honed (재련), and gear that is infused (마력 주입). Everything else,
+# such as 보주 or a slot added later, shows up under misc_equipment.
+HONED_SLOTS = ("무기", "투구", "상의", "하의", "장갑", "견갑", "완갑", "허리띠")
+INFUSED_SLOTS = ("목걸이", "귀걸이", "반지", "팔찌", "인장", "성물")
+COMBAT_STATS = ("치명", "특화", "신속", "기량")
+
+POLISH_EFFECT = "연마 효과"
+INFUSION_EFFECT = "마력 주입 효과"
 
 # Responses above this size are cut down rather than flooding the context.
 MAX_RESPONSE_CHARS = 40_000
 
-_ARK_POINTS_LABEL = "아크 패시브 포인트 효과"
-_PENALTY_COLOR = "#fe2e2e"  # red: the penalty engraving on an ability stone
+# The slot a gem sits in decides which half of its tooltip applies.
+_GEM_SLOTS = (("DamageGem", "피해"), ("HasteGem", "가속"))
 
-_RE_REFINE = re.compile(r"^\+(\d+)\s")
 _RE_ITEM_LEVEL = re.compile(r"아이템 레벨\s*(\d+)")
 _RE_TIER = re.compile(r"티어\s*(\d+)")
-_RE_ADV_REFINE = re.compile(r"\[상급 재련\]\s*(\d+)\s*단계")
-_RE_POINTS = re.compile(r"^(\S+)\s*\+(\d+)")
-_RE_STONE = re.compile(r"\[(.+?)\].*?Lv\.(\d+)")
+# "[연마] 5단계", "[마력 주입] 위상 7단계\n위상 기본 효과"
+_RE_STEP_LABEL = re.compile(r"^\[(.+?)\]\s*(?:위상\s*)?(\d+)\s*단계(?:\s+(.+))?$")
+_RE_LEVEL = re.compile(r"(\d+)")
 _RE_GEM = re.compile(r"(\d+)레벨\s+(.+?)의 보석")
-_RE_NODE = re.compile(r"^(\S+)\s+(\d+)티어\s+(.+?)\s+Lv\.(\d+)$")
 _RE_CORE = re.compile(r"^(질서|혼돈)의\s+(해|달|별)\s+코어\s*:\s*(.+)$")
 _RE_CORE_OPTION = re.compile(r"^\[(\d+)P\]\s*(.+)$")
 
 
-def _first_int(pattern: re.Pattern[str], *texts: str | None) -> int | None:
+def _first_int(pattern: re.Pattern[str], *texts: Any) -> int | None:
     for text in texts:
         if text:
-            match = pattern.search(text)
+            match = pattern.search(str(text))
             if match:
                 return int(match.group(1))
     return None
@@ -85,17 +83,22 @@ def _keep(keys: list[str | None], match: list[str] | None) -> bool:
     return any(needle in key for key in keys if key for needle in needles)
 
 
-def _ark_points(body: list[str]) -> dict[str, int] | None:
-    points: dict[str, int] = {}
-    for line in body:
-        match = _RE_POINTS.match(line)
+def _split_labels(parts: dict[str, list[str]]) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """Take the step out of labels like "[연마] 5단계".
+
+    Returns the effects under stable names ("연마 효과") and the steps ({"연마": 5}).
+    """
+    effects: dict[str, list[str]] = {}
+    steps: dict[str, int] = {}
+    for label, body in parts.items():
+        match = _RE_STEP_LABEL.match(label)
         if match:
-            points[match.group(1)] = int(match.group(2))
-    return points or None
-
-
-def _points_text(points: dict[str, int] | None) -> str | None:
-    return " ".join(f"{k}+{v}" for k, v in points.items()) if points else None
+            kind, step, rest = match.groups()
+            steps[kind] = int(step)
+            label = rest or f"{kind} 효과"
+        if label and body:
+            effects.setdefault(label, []).extend(body)
+    return effects, steps
 
 
 class Armory:
@@ -173,252 +176,148 @@ class Armory:
         return [i for i in items if i.get("Type") not in exclude]
 
     @staticmethod
-    def _gear(item: dict[str, Any], detail: str) -> tuple[dict[str, Any], list[tooltip.Element]]:
+    def _gear(item: dict[str, Any], detail: str) -> dict[str, Any]:
         elements = tooltip.parse(item.get("Tooltip"))
-        head = tooltip.title(elements)
-        parts = tooltip.part_boxes(elements)
-        texts = tooltip.texts(elements)
-        name = clean(item.get("Name")) or ""
-        level_line = head.get("level_line")
-        points = _ark_points(parts.pop(_ARK_POINTS_LABEL, []))
-        extra = {
-            top: [text for _, text in entries]
-            for top, entries in tooltip.indent_groups(elements).items()
-        }
+        level_line = tooltip.title(elements).get("level_line")
+        effects, steps = _split_labels(tooltip.part_boxes(elements))
         data = compact(
             {
                 "slot": item.get("Type"),
-                "name": name,
+                "name": clean(item.get("Name")),
                 "grade": item.get("Grade"),
                 "tier": _first_int(_RE_TIER, level_line),
                 "item_level": _first_int(_RE_ITEM_LEVEL, level_line),
-                "quality": head.get("quality"),
-                "refine": _first_int(_RE_REFINE, name),
-                "advanced_refine": _first_int(_RE_ADV_REFINE, *texts),
-                "ark_passive_points": points,
-                "effects": {k: v for k, v in parts.items() if k and v},
-                "extra": extra,
+                # The API sends 0 for both on gear that cannot have them. Honed gear
+                # has a tier even at +0; an infused piece starts at phase 1.
+                "refine": item.get("EnhanceLevel") if item.get("EnhanceTier") else None,
+                "infusion": item.get("EnchantLevel") or None,
+                "polish": steps.get("연마"),
+                "effects": effects,
+                "extra": tooltip.indent_groups(elements),
             }
         )
         if detail == "full":
             data["tooltip"] = tooltip.flatten(elements)
-        return data, elements
-
-    def _armor(self, detail: str, match: list[str] | None) -> list[Any]:
-        out: list[Any] = []
-        for item in self._equipment(ARMOR_SLOTS):
-            data, _ = self._gear(item, detail)
-            if not _keep([data.get("slot"), data.get("name")], match):
-                continue
-            if detail == "brief":
-                bits = [data.get("slot")]
-                if data.get("refine") is not None:
-                    bits.append(f"+{data['refine']}")
-                if data.get("advanced_refine") is not None:
-                    bits.append(f"상급재련{data['advanced_refine']}")
-                if data.get("quality") is not None:
-                    bits.append(f"품질{data['quality']}")
-                if data.get("item_level") is not None:
-                    bits.append(f"(Lv{data['item_level']})")
-                out.append(" ".join(str(b) for b in bits))
-            else:
-                out.append(data)
-        return out
-
-    def _accessories(self, detail: str, match: list[str] | None) -> list[Any]:
-        out: list[Any] = []
-        for item in self._equipment(ACCESSORY_SLOTS):
-            data, _ = self._gear(item, detail)
-            if not _keep([data.get("slot"), data.get("name")], match):
-                continue
-            if detail == "brief":
-                polish = " · ".join(data.get("effects", {}).get("연마 효과", []))
-                head = f"{data.get('slot')} 품질{data.get('quality')}"
-                tail = _points_text(data.get("ark_passive_points"))
-                out.append(" | ".join(x for x in (head, polish, tail) if x))
-            else:
-                out.append(data)
-        return out
-
-    def _bracelet(self, detail: str) -> Any:
-        items = self._equipment((BRACELET_SLOT,))
-        if not items:
-            return None
-        data, _ = self._gear(items[0], detail)
-        if detail == "brief":
-            effects = " · ".join(data.get("effects", {}).get("팔찌 효과", []))
-            return " | ".join(
-                x for x in (data.get("name"), effects, _points_text(data.get("ark_passive_points"))) if x
-            )
         return data
 
-    def _ability_stone(self, detail: str) -> Any:
-        items = self._equipment((STONE_SLOT,))
-        if not items:
-            return None
-        data, elements = self._gear(items[0], detail)
-        engravings = []
-        for top, entries in tooltip.indent_groups(elements).items():
-            if "각인" not in top:
-                continue
-            for raw, text in entries:
-                match = _RE_STONE.search(text)
-                if match:
-                    engravings.append(
-                        {
-                            "name": match.group(1),
-                            "level": int(match.group(2)),
-                            "penalty": _PENALTY_COLOR in raw.lower(),
-                        }
-                    )
-            data.get("extra", {}).pop(top, None)
-        if not data.get("extra"):
-            data.pop("extra", None)
-        data["engravings"] = engravings
-        if detail == "brief":
-            return " · ".join(
-                f"{'(감소) ' if e['penalty'] else ''}{e['name']} Lv{e['level']}" for e in engravings
-            )
-        return data
+    @staticmethod
+    def _gear_line(data: dict[str, Any]) -> str:
+        head = [data.get("slot")]
+        if "refine" in data:
+            head.append(f"+{data['refine']}")
+        if "infusion" in data:
+            head.append(f"위상{data['infusion']}")
+        if "polish" in data:
+            head.append(f"연마{data['polish']}")
+        if "item_level" in data:
+            head.append(f"({data.get('grade')} Lv{data['item_level']})")
+        else:
+            head.append(f"{data.get('name')} ({data.get('grade')})")
+        infused = " · ".join(data.get("effects", {}).get(INFUSION_EFFECT, []))
+        return " | ".join(x for x in (" ".join(str(h) for h in head), infused) if x)
 
-    def _misc_equipment(self, detail: str, match: list[str] | None) -> list[Any]:
-        known = ARMOR_SLOTS + ACCESSORY_SLOTS + (BRACELET_SLOT, STONE_SLOT)
-        out: list[Any] = []
-        for item in self._equipment(None, exclude=known):
-            data, _ = self._gear(item, detail)
-            if not _keep([data.get("slot"), data.get("name")], match):
-                continue
-            if detail == "brief":
-                out.append(f"{data.get('slot')} {data.get('name')} ({data.get('grade')})")
-            else:
-                out.append(data)
-        return out
+    def _gear_section(
+        self,
+        detail: str,
+        match: list[str] | None,
+        slots: tuple[str, ...] | None = None,
+        *,
+        exclude: tuple[str, ...] = (),
+    ) -> list[Any]:
+        rows = [self._gear(item, detail) for item in self._equipment(slots, exclude=exclude)]
+        rows = [r for r in rows if _keep([r.get("slot"), r.get("name")], match)]
+        return [self._gear_line(r) for r in rows] if detail == "brief" else rows
 
     # ------------------------------------------------------------------
-    # engravings, gems, cards
+    # engravings, gems
     # ------------------------------------------------------------------
 
-    def _engravings(self, detail: str, match: list[str] | None) -> Any:
-        block = self.raw.get("ArmoryEngraving") or {}
+    def _engravings(self, detail: str, match: list[str] | None) -> list[Any]:
         out: list[Any] = []
-        for e in block.get("ArkPassiveEffects") or []:
+        for e in (self.raw.get("ArmoryEngraving") or {}).get("Effects") or []:
             row = compact(
                 {
-                    "name": e.get("Name"),
+                    "name": clean(e.get("Name")),
                     "grade": e.get("Grade"),
                     "level": e.get("Level"),
-                    "ability_stone_level": e.get("AbilityStoneLevel"),
+                    "enhance_level": e.get("EnhanceLevel"),
                     "description": clean(e.get("Description")) if detail != "brief" else None,
                 }
             )
             if not _keep([row.get("name")], match):
                 continue
             if detail == "brief":
-                stone = f" (스톤 Lv{row['ability_stone_level']})" if "ability_stone_level" in row else ""
-                out.append(f"{row.get('name')} {row.get('grade')} Lv{row.get('level')}{stone}")
+                extra = f" (강화 {row['enhance_level']})" if row.get("enhance_level") else ""
+                out.append(f"{row.get('name')} {row.get('grade')} Lv{row.get('level')}{extra}")
             else:
                 out.append(row)
-        # Characters without ark passive still use the older engraving model.
-        for e in block.get("Effects") or []:
-            name = clean(e.get("Name"))
-            if not _keep([name], match):
-                continue
-            out.append(name if detail == "brief" else compact({"name": name, "description": clean(e.get("Description"))}))
         return out
 
     def gem_rows(self) -> list[dict[str, Any]]:
+        """Gems are listed on the skills that hold them, one per slot."""
         if self._gem_rows is not None:
             return self._gem_rows
-        block = self.raw.get("ArmoryGem") or {}
-        effects = {s.get("GemSlot"): s for s in (block.get("Effects") or {}).get("Skills") or []}
         rows = []
-        for gem in block.get("Gems") or []:
-            name = clean(gem.get("Name")) or ""
-            match = _RE_GEM.search(name)
-            effect = effects.get(gem.get("Slot")) or {}
-            description = effect.get("Description")
-            if isinstance(description, list):
-                description = " / ".join(clean(d) or "" for d in description)
-            rows.append(
-                compact(
-                    {
-                        "slot": gem.get("Slot"),
-                        "name": name,
-                        "level": gem.get("Level"),
-                        "kind": match.group(2) if match else None,
-                        "grade": gem.get("Grade"),
-                        "bound": True if "(귀속)" in name else None,
-                        "skill": clean(effect.get("Name")),
-                        "effect": clean(description),
-                        "option": clean(effect.get("Option")),
-                        "_tooltip": gem.get("Tooltip"),
-                    }
+        for skill in self.raw.get("ArmorySkills") or []:
+            for key, slot in _GEM_SLOTS:
+                gem = skill.get(key)
+                if not gem:
+                    continue
+                name = clean(gem.get("Name")) or ""
+                match = _RE_GEM.search(name)
+                parts = tooltip.part_boxes(tooltip.parse(gem.get("Tooltip")))
+                rows.append(
+                    compact(
+                        {
+                            "skill": clean(skill.get("Name")),
+                            "slot": slot,
+                            "name": name,
+                            "level": _first_int(_RE_LEVEL, gem.get("Level"), name),
+                            "kind": match.group(2) if match else None,
+                            "grade": gem.get("Grade"),
+                            "bound": True if "(귀속)" in name else None,
+                            "effects": parts.get(f"{slot} 슬롯 효과"),
+                            "shared_effects": parts.get("슬롯 공용 효과"),
+                            "_tooltip": gem.get("Tooltip"),
+                        }
+                    )
                 )
-            )
         self._gem_rows = rows
         return rows
 
     def gems_by_skill(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = collections.defaultdict(list)
         for row in self.gem_rows():
-            if row.get("skill"):
-                out[row["skill"]].append(f"{row.get('level')}레벨 {row.get('kind')}")
+            out[row.get("skill") or "?"].append(f"{row.get('slot')} {row.get('level')}레벨 {row.get('kind')}")
         return dict(out)
 
     def gem_summary(self) -> dict[str, Any]:
-        counts = collections.Counter((r.get("level") or 0, r.get("kind")) for r in self.gem_rows())
+        return self._summarise_gems(self.gem_rows())
+
+    @staticmethod
+    def _summarise_gems(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        counts = collections.Counter((r.get("level") or 0, r.get("kind")) for r in rows)
         ordered = sorted(counts.items(), key=lambda kv: (kv[0][0], kv[0][1] or ""), reverse=True)
-        total = clean(((self.raw.get("ArmoryGem") or {}).get("Effects") or {}).get("Description"))
+        slots = collections.Counter(r["slot"] for r in rows)
         return compact(
             {
-                "count": sum(counts.values()),
+                "count": len(rows),
                 "by_level": " · ".join(f"{lvl}레벨 {kind} ×{n}" for (lvl, kind), n in ordered),
-                "total_effect": total,
+                "by_slot": " · ".join(f"{slot} {n}" for slot, n in slots.items()),
             }
         )
 
     def _gems(self, detail: str, match: list[str] | None) -> Any:
+        kept = [r for r in self.gem_rows() if _keep([r.get("skill"), r.get("name")], match)]
         if detail == "brief":
-            return self.gem_summary()
+            return self._summarise_gems(kept)
         rows = []
-        for row in self.gem_rows():
-            if not _keep([row.get("skill"), row.get("name")], match):
-                continue
+        for row in kept:
             data = {k: v for k, v in row.items() if not k.startswith("_")}
             if detail == "full":
                 data["tooltip"] = tooltip.flatten(tooltip.parse(row.get("_tooltip")))
             rows.append(data)
         return compact({"summary": self.gem_summary(), "gems": rows})
-
-    def _cards(self, detail: str, match: list[str] | None) -> Any:
-        block = self.raw.get("ArmoryCard") or {}
-        groups = []
-        for effect in block.get("Effects") or []:
-            items = [
-                compact({"name": clean(i.get("Name")), "description": clean(i.get("Description"))})
-                for i in effect.get("Items") or []
-            ]
-            if items:
-                groups.append(items)
-        if detail == "brief":
-            return [group[-1].get("name") for group in groups]
-        cards = []
-        for card in block.get("Cards") or []:
-            row = compact(
-                {
-                    "slot": card.get("Slot"),
-                    "name": card.get("Name"),
-                    "grade": card.get("Grade"),
-                    "awake": card.get("AwakeCount"),
-                    "awake_total": card.get("AwakeTotal"),
-                }
-            )
-            if not _keep([row.get("name")], match):
-                continue
-            if detail == "full":
-                row["tooltip"] = tooltip.flatten(tooltip.parse(card.get("Tooltip")))
-            cards.append(row)
-        return compact({"cards": cards, "set_effects": groups})
 
     # ------------------------------------------------------------------
     # skills, ark passive, ark grid
@@ -429,24 +328,20 @@ class Armory:
         out: list[Any] = []
         for skill in self.raw.get("ArmorySkills") or []:
             selected = [t for t in skill.get("Tripods") or [] if t.get("IsSelected")]
-            rune = skill.get("Rune")
             level = skill.get("Level") or 0
-            if invested_only and not (level > 1 or rune or selected):
-                continue
             name = clean(skill.get("Name")) or ""
+            if invested_only and not (level > 1 or selected or name in gems):
+                continue
             if not _keep([name], match):
                 continue
             tripods = [
                 compact({"tier": (t.get("Tier") or 0) + 1, "slot": t.get("Slot"), "name": clean(t.get("Name"))})
                 for t in selected
             ]
-            rune_data = compact({"name": rune.get("Name"), "grade": rune.get("Grade")}) if rune else None
             if detail == "brief":
                 bits = [f"{name} Lv{level}"]
                 if tripods:
                     bits.append("/".join(t.get("name", "") for t in tripods))
-                if rune_data:
-                    bits.append(f"룬 {rune_data.get('name')}({rune_data.get('grade')})")
                 if name in gems:
                     bits.append("보석 " + ", ".join(gems[name]))
                 out.append(" | ".join(bits))
@@ -458,59 +353,42 @@ class Armory:
                     "type": skill.get("Type"),
                     "skill_type": skill.get("SkillType") or None,
                     "tripods": tripods,
-                    "rune": rune_data,
                     "gems": gems.get(name),
                 }
             )
             if detail == "full":
-                # Selected tripods, the rune and the gem are already in the skill
-                # tooltip. The API leaves the skill's own description empty.
+                # Selected tripods and gem effects are already in the skill tooltip.
                 row["tooltip"] = tooltip.flatten(tooltip.parse(skill.get("Tooltip")))
             out.append(row)
         return out
 
     def _arkpassive(self, detail: str, match: list[str] | None) -> Any:
         block = self.raw.get("ArkPassive") or {}
-        points = [
-            compact({"name": p.get("Name"), "value": p.get("Value"), "rank": clean(p.get("Description"))})
-            for p in block.get("Points") or []
-        ]
-        nodes = []
-        for effect in block.get("Effects") or []:
-            text = clean(effect.get("Description")) or ""
-            parsed = _RE_NODE.match(text)
-            node: dict[str, Any] = (
-                {
-                    "tree": parsed.group(1),
-                    "tier": int(parsed.group(2)),
-                    "name": parsed.group(3),
-                    "level": int(parsed.group(4)),
-                }
-                if parsed
-                else {"tree": effect.get("Name"), "text": text}
-            )
-            if not _keep([node.get("tree"), node.get("name")], match):
+        points = {clean(s.get("Name")) or "?": s.get("Point") for s in block.get("Stats") or []}
+        styles = []
+        for style in block.get("Styles") or []:
+            name = clean(style.get("Name"))
+            if not _keep([name], match):
                 continue
-            if detail == "full":
-                node["tooltip"] = tooltip.flatten(tooltip.parse(effect.get("ToolTip")))
-            nodes.append(node)
-
-        if detail == "brief":
-            by_tree: dict[str, list[str]] = collections.defaultdict(list)
-            for node in nodes:
-                by_tree[node.get("tree") or "?"].append(
-                    f"{node.get('name', node.get('text'))}{node.get('level', '')}"
+            elements = tooltip.parse(style.get("Tooltip"))
+            styles.append(
+                compact(
+                    {
+                        "name": name,
+                        "learned": bool(style.get("IsLearned")),
+                        "description": " ".join(tooltip.texts(elements)),
+                    }
                 )
+            )
+        if detail == "brief":
             return compact(
                 {
                     "build": self.build,
-                    "points": " · ".join(f"{p.get('name')} {p.get('value')}" for p in points),
-                    **{tree: " · ".join(items) for tree, items in by_tree.items()},
+                    "points": " · ".join(f"{k} {v}" for k, v in points.items() if v),
+                    "styles": " · ".join(s.get("name", "") for s in styles if s["learned"]),
                 }
             )
-        return compact(
-            {"build": self.build, "enabled": block.get("IsArkPassive"), "points": points, "nodes": nodes}
-        )
+        return compact({"build": self.build, "points": points, "styles": styles})
 
     def _arkgrid(self, detail: str, match: list[str] | None) -> Any:
         block = self.raw.get("ArkGrid") or {}
@@ -672,21 +550,15 @@ class Armory:
         if name == "stats":
             return self._stats(detail)
         if name == "equipment":
-            return self._armor(detail, match)
+            return self._gear_section(detail, match, HONED_SLOTS)
         if name == "accessories":
-            return self._accessories(detail, match)
-        if name == "bracelet":
-            return self._bracelet(detail)
-        if name == "ability_stone":
-            return self._ability_stone(detail)
+            return self._gear_section(detail, match, INFUSED_SLOTS)
         if name == "misc_equipment":
-            return self._misc_equipment(detail, match)
+            return self._gear_section(detail, match, exclude=HONED_SLOTS + INFUSED_SLOTS)
         if name == "engravings":
             return self._engravings(detail, match)
         if name == "gems":
             return self._gems(detail, match)
-        if name == "cards":
-            return self._cards(detail, match)
         if name == "skills":
             return self._skills(detail, match, invested_only)
         if name == "arkpassive":
@@ -707,13 +579,11 @@ class Armory:
                 "character": self.profile(),
                 "combat_stats": self._stats("brief"),
                 "ark_passive": self._arkpassive("brief", None),
-                "equipment": self._armor("brief", None),
-                "accessories": self._accessories("brief", None),
-                "bracelet": self._bracelet("brief"),
-                "ability_stone": self._ability_stone("brief"),
+                "equipment": self.section("equipment", "brief"),
+                "accessories": self.section("accessories", "brief"),
+                "misc_equipment": self.section("misc_equipment", "brief"),
                 "engravings": self._engravings("brief", None),
                 "gems": self.gem_summary(),
-                "cards": self._cards("brief", None),
                 "ark_grid": self._arkgrid("brief", None),
                 "skills": [
                     s.split(" | ")[0] for s in self._skills("brief", None, invested_only=True)
@@ -730,11 +600,8 @@ class Armory:
                 "stats",
                 "equipment",
                 "accessories",
-                "bracelet",
-                "ability_stone",
                 "engravings",
                 "gems",
-                "cards",
                 "skills",
                 "arkpassive",
                 "arkgrid",

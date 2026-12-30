@@ -83,20 +83,3 @@ def epoch_to_kst(epoch: float | None) -> str | None:
     if epoch is None:
         return None
     return kst_iso(dt.datetime.fromtimestamp(epoch, KST))
-
-
-def kst_from_naive(value: Any) -> str | None:
-    """The API sends KST timestamps without an offset; attach +09:00."""
-    if not value:
-        return None
-    try:
-        parsed = dt.datetime.fromisoformat(str(value))
-    except ValueError:
-        return str(value)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=KST)
-    return kst_iso(parsed.replace(microsecond=0))
-
-
-def percent(value: float | None, digits: int = 2) -> str | None:
-    return None if value is None else f"{value:.{digits}f}%"

@@ -3,8 +3,7 @@
 A **read-only** MCP server over the official
 [Lost Ark Open API](https://developer-lostark.game.onstove.com) (Korean service).
 It is built for talking about a character with a model: where to grow next,
-which build others run, what an upgrade costs on the auction house, and whether
-crafting pays.
+which build others run, and what an upgrade costs on the market.
 
 Shared setup (the workspace, authentication, running a server and connecting a
 client) is in the [repository README](../../README.md). This page covers what is
@@ -12,15 +11,15 @@ specific to Lost Ark.
 
 > **Read-only.** The Open API offers nothing that changes game state, and the
 > client only allows the inquiry paths listed below. The only thing this server
-> writes is a local snapshot database. Only the `collect` command adds data to
-> it; the server creates an empty one if it is missing.
+> writes is a local snapshot database. Only the `collect` command writes to it;
+> the server opens it read-only.
 
 ---
 
 ## Tools
 
 Paths and models were taken from the developer portal's Swagger documents
-(`/swagger-doc/endpoints/{category}`) and its changelog (V10.0.0), then checked
+(`/swagger-doc/endpoints/{category}`) and its changelog (V11.0.0), then checked
 against live responses.
 
 | Tool | API | What it returns |
@@ -29,33 +28,34 @@ against live responses.
 | `character_detail` | same call, from cache | Chosen sections at `brief` / `standard` / `full` depth |
 | `character_roster` | `GET /characters/{name}/siblings` | Every character on the account |
 | `market_search` | `POST /markets/items` | Market listings with per-unit prices |
-| `market_prices` | `POST /markets/items` | Prices by exact name, or a saved preset |
+| `market_prices` | `POST /markets/items` | Prices by exact name, or a saved preset (gems, growth materials, ark grid gems, infusion scrolls) |
 | `market_history` | `GET /markets/items/{id}` | 14 days of daily averages, with a summary |
-| `auction_search` | `POST /auctions/items` | Listings, with option filters by name |
-| `auction_gem_board` | `POST /auctions/items` | Lowest buyout per gem level and kind |
-| `auction_options` | `GET /auctions/options` | Categories, option names and values, skills |
-| `calc_craft_profit` | market prices | Crafting vs. buying vs. selling the materials |
 | `stats_builds` | local snapshots | Build statistics over your ranker list |
 
-Not wrapped: news, events, alarms and the content calendar (out of scope), and
-`POST /markets/trades`, which returns the same rows as `/markets/items` minus the
-current price. The API has no guild, ranking or character-search endpoint.
+Not wrapped: news, events and alarms (out of scope), and `POST /markets/trades`,
+which returns the same rows as `/markets/items` minus the current price. The API
+has no guild, ranking or character-search endpoint.
+
+V11 came with Lost Ark Part 2 and dropped the auction house, cards, skill runes
+and the older combat stats. The tools and sections that covered them are gone.
+Gems now trade on the market, so `market_prices(preset="보석")` prices them.
 
 ## Controlling context size
 
-One full armory response is about 500 KB, nearly all tooltip markup (skills
-130 KB, ark grid 90 KB, gems 80 KB, gear 60 KB). Passing it through is not an
-option, so the character is fetched once, cached, and every view is cut from
-that copy:
+One full armory response is several hundred KB, nearly all tooltip markup.
+Passing it through is not an option, so the character is fetched once, cached,
+and every view is cut from that copy:
 
 - `character_overview` — about 2 KB.
 - `character_detail(sections=[...], detail=..., match=[...])` — choose sections
-  finer than the API's own (`equipment`, `accessories`, `bracelet`,
-  `ability_stone`, ...), filter by slot or name, and pick the depth:
+  finer than the API's own, filter by slot or name, and pick the depth. Gear is
+  split by how it grows: `equipment` (refined: weapon, armour, 완갑, 허리띠),
+  `accessories` (infused: necklace, earrings, rings, 팔찌, 인장, 성물) and
+  `misc_equipment` (보주 and any slot this server does not know yet).
   - `brief`: one line per item
-  - `standard`: parsed fields (refine, advanced refine, quality, polish effects,
-    ark passive points, stone engravings with penalty flag, tripods, runes,
-    gem targets, ark grid options with active flags)
+  - `standard`: parsed fields (`refine` 재련, `infusion` 마력 주입 phase,
+    `polish` 연마, effects by source, engraving levels, tripods, gem slot and
+    effect, ark passive styles, ark grid options with active flags)
   - `full`: standard plus the tooltip as plain-text lines
 - Drill-down calls reuse the cached character and cost **no quota**.
 - Responses over 40 000 characters fall back from `full` to `standard`, then
@@ -69,13 +69,11 @@ that copy:
 | Roster | 5 min |
 | Market search | 1 min |
 | Market history | 10 min |
-| Auction search | 30 s |
-| Gem board | 2 min |
-| Option catalogs | 24 h |
+| Market categories | 24 h |
 
 Every tool takes `refresh=true`. A refresh within 10 s of the last fetch is
-served from cache and flagged `refresh_suppressed`. Every response carries
-`cache.age_sec` and most carry `quota.remaining`.
+served from cache and flagged `refresh_suppressed`. Responses with game
+data carry `cache.age_sec`, and most carry `quota.remaining`.
 
 ## Things the live API does that the docs do not warn you about
 
@@ -86,19 +84,17 @@ Handled in code:
 | A missing character returns **200** with `null` (siblings: `[]`), not 404 | Converted to `kind: not_found` |
 | Searches without `CategoryCode` return 400 with an empty body | Categories resolved by name; name-only look-ups try likely categories in turn |
 | Tooltip `Element_NNN` numbering differs per item, slots can be null, and one field can be `'106000'` on one item and `63000` on the next | Parsed by element type and label text, never by number; every number coerced |
-| Markup appears outside tooltips too (gem names) | Every string is cleaned |
+| Markup appears outside tooltips too | Every string is cleaned |
+| Tooltip labels carry the step, e.g. `[연마] 5단계`, and an infused piece at phase 1 words its label differently | The step becomes a field and the effects get one stable name |
+| `EnhanceLevel` is 0 both for +0 gear and for gear that cannot be refined | `EnhanceTier` tells them apart |
+| Gems are listed on the skills that hold them, and each tooltip shows the effects of both slots | Only the effects of the slot in use are returned |
+| Engravings have an `EnhanceLevel` the docs do not explain | Passed through as `enhance_level` |
 | `CombatPower`, `ItemAvgLevel` are strings like `"1,234.56"`; roster and profile item levels can differ by 0.01 | Parsed to numbers; profile is authoritative |
-| Market prices and history averages are **per bundle** (`BundleCount` 1 or 100) | `unit_price` / `unit_avg_price` added |
+| Market prices and history averages are **per bundle** (`BundleCount` 1, 10 or 100) | `unit_price` / `unit_avg_price` added |
 | Empty result pages return `Items: null` | Treated as empty |
-| Auction `BuyPrice` is null on bid-only listings | Hidden by default (`buyout_only`), and counted |
-| Auction `Level` on gems is the equip level (1640); the gem level is only in the name | Parsed from the name |
-| Option values are codes (0.40% is sent as `40`) | Display values converted via the catalog's value table |
-| An option's `MinValue` or `MaxValue` **alone is ignored**; the filter applies only when both are sent | The open side is filled with the widest accepted value |
-| Some polish options apply to one slot only (공격력 % is earring-only) | Rejected with the slots it does apply to |
-| Ability stone penalty engravings are distinguished only by colour (`#FE2E2E`) | Read from the raw markup |
+| One market name can be several rows: another grade has another id, another remaining trade count shares the id | Look-ups by name return every row; `market_history` asks for an id when grades differ |
+| `YDayAvgPrice` and the daily average are 0 when nothing was traded | Dropped, and left out of the summary |
 | Skill tooltips end with a "next level" preview | Cut |
-| Timestamps are KST without an offset | `+09:00` attached |
-| 광휘 gems are character-bound and never listed | Gem board uses 겁화 / 작열 |
 
 Not yet observed: the response body during maintenance (documented as 503;
 handled as `kind: maintenance` with a 60 s pause), and how soon an in-game change
@@ -132,21 +128,16 @@ There is no ranking API, so statistics come from names you list yourself:
 
 3. Ask through `stats_builds(character_class=..., aspect=...)`. Aspects:
    `summary`, `build`, `arkpassive`, `engravings`, `skills`, `gems`, `stats`,
-   `accessories`, `bracelet`, `cards`, `arkgrid`, `equipment`. Every response
-   reports the sample size and snapshot age.
+   `accessories`, `arkgrid`, `equipment`. Every response reports the sample size
+   and snapshot age.
 
-## Game data the API does not have
+Snapshots saved before the V11 change have other fields. They are ignored, and
+the collector fetches those characters again.
 
-Recipes, crafting fees and the market sale fee live in `data/`:
+## Market presets
 
-| File | Holds | State |
-|---|---|---|
-| `data/market_presets.toml` | Saved market searches (category codes from the catalog) | Ready |
-| `data/recipes.toml` | Crafting recipes | **Empty on purpose** — copy from the in-game crafting window |
-| `data/fees.toml` | Market sale fee | 5%, **unverified** |
-
-`calc_craft_profit` also accepts every value inline and reports which numbers
-were assumed or unverified.
+`data/market_presets.toml` holds saved market searches by category name. Add your
+own; `market_prices` lists the names in its description when the server starts.
 
 ---
 
@@ -189,15 +180,15 @@ uv sync
 ### Checks
 
 ```bash
-# Parsing and arithmetic against masked fixtures, no network
+# Parsing and statistics against the fixtures, no network
 uv run python servers/lostark/check_parsing.py
 
-# Every tool against the live API (about 25 requests)
+# Every tool against the live API (about 10 requests)
 uv run python servers/lostark/smoke_test.py <character name>
 ```
 
-`fixtures/` holds recorded responses with character, guild, server and estate
-names masked and large sections trimmed.
+`fixtures/` copies the shape of real responses. Characters, levels and prices in it
+are made up.
 
 ---
 
@@ -209,7 +200,6 @@ names masked and large sections trimmed.
   this repository. You are responsible for keeping it safe and for complying
   with the Lost Ark Open API terms of use.
 - **No game data is redistributed.** This is a client wrapper; data comes from
-  your own key at request time. The fixtures are trimmed, masked samples for
-  tests.
+  your own key at request time. The fixtures hold test values.
 - Provided as-is under the MIT License, with no warranty as to accuracy or
   timeliness.

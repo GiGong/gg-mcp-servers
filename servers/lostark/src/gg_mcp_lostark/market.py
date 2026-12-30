@@ -1,16 +1,19 @@
-"""Market (거래소): materials, life-skill goods, engraving books and the like.
+"""Market (거래소): growth materials, gems, infusion scrolls, engraving books and the like.
 
-Prices are quoted per bundle. Most life-skill materials and honing stones trade
-in bundles of 100 (e.g. 목재), fusion materials in bundles of 1.
-Every row therefore carries `bundle_count` and per-unit prices next to the raw
-per-bundle figures, and the price history's AvgPrice is per bundle as well.
+Prices are quoted per bundle: most items trade singly, some in bundles of 10
+or 100. Every row therefore carries `bundle_count` and per-unit
+prices next to the raw per-bundle figures, and the price history's AvgPrice is
+per bundle as well.
+
+One name can cover several rows. Different grades have different ids (젬); the
+same id is listed once per remaining trade count (주문서). Look-ups by name
+return all of them.
 
 Searches return 10 items per page and require a category code.
 """
 
 from __future__ import annotations
 
-import datetime as dt
 import statistics
 import tomllib
 from pathlib import Path
@@ -28,11 +31,12 @@ MAX_LOOKUPS = 20
 # Top-level categories searched, in order, when an item is looked up by name
 # alone. Each costs one call, so the rest (avatars, mounts, pets...) need an
 # explicit category. Names, not codes, so a renumbering does not break this.
-_LOOKUP_ORDER = ("강화 재료", "생활", "전투 용품", "요리", "각인서", "기타")
+_LOOKUP_ORDER = ("성장 재료", "보석", "주문서", "각인서", "생활", "전투 용품", "요리")
 
 _PRICE_NOTE = (
     "current_min_price / recent_price / yday_avg_price are per bundle of bundle_count; "
-    "unit_price divides them by bundle_count."
+    "unit_price divides them by bundle_count. Rows that share a name differ in grade or "
+    "trade_remain_count."
 )
 
 
@@ -44,6 +48,7 @@ def _unit(value: Any, bundle: int) -> float | None:
 
 def market_row(row: dict[str, Any]) -> dict[str, Any]:
     bundle = int(row.get("BundleCount") or 1)
+    yday = row.get("YDayAvgPrice") or None  # 0 means no trades yesterday, not a price
     return compact(
         {
             "id": row.get("Id"),
@@ -52,12 +57,12 @@ def market_row(row: dict[str, Any]) -> dict[str, Any]:
             "bundle_count": bundle,
             "current_min_price": row.get("CurrentMinPrice"),
             "recent_price": row.get("RecentPrice"),
-            "yday_avg_price": row.get("YDayAvgPrice"),
+            "yday_avg_price": yday,
             "unit_price": compact(
                 {
                     "current_min": _unit(row.get("CurrentMinPrice"), bundle),
                     "recent": _unit(row.get("RecentPrice"), bundle),
-                    "yday_avg": _unit(row.get("YDayAvgPrice"), bundle),
+                    "yday_avg": _unit(yday, bundle),
                 }
             ),
             "trade_remain_count": row.get("TradeRemainCount"),
@@ -123,7 +128,7 @@ class MarketService:
         pages: int = 1,
         refresh: bool = False,
     ) -> dict[str, Any]:
-        if category is None:
+        if category is None or not str(category).strip():
             if query:
                 raise ValueError(
                     "The market API needs a category for every search. Pass one, or use "
@@ -166,8 +171,8 @@ class MarketService:
 
     async def find(
         self, name: str, *, category: Any = None, refresh: bool = False
-    ) -> tuple[dict[str, Any], Fetched]:
-        """Find one item by exact name. Tries likely categories until it matches."""
+    ) -> tuple[list[dict[str, Any]], list[Fetched]]:
+        """Every row with exactly this name. Tries likely categories until one matches."""
         wanted = name.strip()
         if not wanted:
             raise ValueError("item name must not be empty")
@@ -177,20 +182,22 @@ class MarketService:
             order.sort(key=lambda c: c.code != known)
 
         candidates: list[str] = []
+        searched: list[str] = []
         for cat in order:
-            fetched = await self._page({"CategoryCode": cat.code, "ItemName": wanted, "PageNo": 1}, refresh=refresh)
-            items = (fetched.value or {}).get("Items") or []
+            searched.append(cat.name)
+            items, _, fetches = await self._collect(
+                {"CategoryCode": cat.code, "ItemName": wanted}, MAX_PAGES, refresh=refresh
+            )
             exact = [i for i in items if clean(i.get("Name")) == wanted]
             if exact:
                 self._known_category[wanted] = cat.code
-                return market_row(exact[0]), fetched
+                return [market_row(i) for i in exact], fetches
             if items:
                 # A partial match means the item family lives here; stop searching.
-                candidates = [clean(i.get("Name")) or "" for i in items]
+                candidates = list(dict.fromkeys(clean(i.get("Name")) or "" for i in items))[:20]
                 break
-        searched = ", ".join(c.name for c in order)
         raise LostarkError(
-            f"No market item named exactly {wanted!r} (searched: {searched}). "
+            f"No market item named exactly {wanted!r} (searched: {', '.join(searched)}). "
             "For other categories pass category explicitly.",
             kind="not_found",
             candidates=candidates or None,
@@ -203,6 +210,7 @@ class MarketService:
         preset: str | None = None,
         refresh: bool = False,
     ) -> dict[str, Any]:
+        items = [name for name in items or [] if name.strip()]
         presets = self.presets()
         if not items and not preset:
             return {"presets": {k: v.get("description", "") for k, v in presets.items()}}
@@ -210,6 +218,7 @@ class MarketService:
         rows: list[dict[str, Any]] = []
         missing: list[dict[str, Any]] = []
         fetches: list[Fetched] = []
+        truncated: str | None = None
 
         if preset:
             spec = presets.get(preset)
@@ -227,20 +236,22 @@ class MarketService:
                     "SortCondition": "ASC",
                 }
             )
-            found, _, page_fetches = await self._collect(body, MAX_PAGES, refresh=refresh)
+            found, total, page_fetches = await self._collect(body, MAX_PAGES, refresh=refresh)
+            if total > len(found):
+                truncated = f"preset matches {total} rows; only the cheapest {len(found)} are shown"
             fetches.extend(page_fetches)
             rows.extend(market_row(r) for r in found)
 
-        for name in (items or [])[:MAX_LOOKUPS]:
+        for name in items[:MAX_LOOKUPS]:
             try:
-                row, fetched = await self.find(name, refresh=refresh)
+                found_rows, name_fetches = await self.find(name, refresh=refresh)
             except LostarkError as exc:
                 if exc.kind != "not_found":
                     raise
                 missing.append(compact({"name": name, "candidates": exc.candidates}))
                 continue
-            fetches.append(fetched)
-            rows.append(row)
+            fetches.extend(name_fetches)
+            rows.extend(found_rows)
 
         out = compact(
             {
@@ -254,7 +265,8 @@ class MarketService:
             compact(
                 {
                     "not_found": missing,
-                    "skipped": (items or [])[MAX_LOOKUPS:],
+                    "skipped": items[MAX_LOOKUPS:],
+                    "truncated": truncated,
                     "note": _PRICE_NOTE,
                 }
             )
@@ -265,8 +277,15 @@ class MarketService:
         if isinstance(item, int) or str(item).strip().isdigit():
             item_id = int(item)
         else:
-            row, _ = await self.find(str(item), category=category, refresh=refresh)
-            item_id = int(row["id"])
+            found, _ = await self.find(str(item), category=category, refresh=refresh)
+            by_id = {int(r["id"]): r for r in found}
+            if len(by_id) > 1:
+                raise LostarkError(
+                    f"{str(item).strip()!r} exists in several grades; pass the numeric id of one.",
+                    kind="bad_request",
+                    candidates=[{"id": i, "name": r.get("name"), "grade": r.get("grade")} for i, r in by_id.items()],
+                )
+            item_id = next(iter(by_id))
 
         fetched = await self._cache.get(
             f"market:history:{item_id}",
@@ -287,8 +306,8 @@ class MarketService:
                 compact(
                     {
                         "date": s.get("Date"),
-                        "avg_price": s.get("AvgPrice"),
-                        "unit_avg_price": _unit(s.get("AvgPrice"), bundle),
+                        "avg_price": s.get("AvgPrice") or None,  # 0 on days without trades
+                        "unit_avg_price": _unit(s.get("AvgPrice") or None, bundle),
                         "trade_count": s.get("TradeCount"),
                         "partial": True if s.get("Date") == today else None,
                     }
@@ -313,13 +332,15 @@ class MarketService:
             "entries": out,
             "note": (
                 "Oldest first. avg_price is per bundle; unit_avg_price per unit. Today's row is "
-                "marked partial and excluded from the summary."
+                "marked partial and excluded from the summary. Each remaining trade count of an "
+                "item is its own entry."
             ),
         }
 
 
 def _summarise(days: list[dict[str, Any]], bundle: int) -> dict[str, Any] | None:
-    prices = [d["avg_price"] for d in days if d.get("avg_price") is not None]
+    days = [d for d in days if d.get("avg_price") is not None]
+    prices = [d["avg_price"] for d in days]
     if not prices:
         return None
     last7 = prices[-7:]
@@ -327,7 +348,7 @@ def _summarise(days: list[dict[str, Any]], bundle: int) -> dict[str, Any] | None
     return compact(
         {
             "days": len(prices),
-            "last_full_day": days[-1].get("date"),
+            "last_traded_day": days[-1].get("date"),
             "last_avg_price": last,
             "avg_7d": round(statistics.fmean(last7), 2),
             "min": min(prices),
