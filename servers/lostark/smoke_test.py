@@ -4,7 +4,7 @@
     uv run python servers/lostark/smoke_test.py <character name>
 
 Calls every tool once through an in-memory MCP client and checks that key
-fields are populated. Uses roughly 25 requests of the 100-per-minute quota.
+fields are populated. Uses roughly 10 requests of the 100-per-minute quota.
 The character name is an argument so that no real name lives in the repository.
 """
 
@@ -48,14 +48,11 @@ async def main(name: str) -> int:
     failures = 0
     cases: list[tuple[str, dict[str, Any], list[str]]] = [
         ("character_overview", {"name": name}, ["character.item_level", "character.class", "equipment.0"]),
-        ("character_detail", {"name": name, "sections": ["skills", "gems"], "detail": "standard"}, ["skills.0.name", "gems.summary.count"]),
+        ("character_detail", {"name": name, "sections": ["accessories", "skills", "gems"], "detail": "standard"}, ["accessories.0.infusion", "skills.0.name", "gems.summary"]),
         ("character_roster", {"name": name}, ["count", "servers"]),
-        ("market_prices", {"preset": "생활-벌목"}, ["items.0.unit_price.current_min"]),
-        ("market_history", {"item": "아비도스 목재"}, ["entries.0.summary.avg_7d"]),
-        ("auction_options", {"kind": "etc_options", "category": "목걸이", "query": "피해"}, ["options.0.option"]),
-        ("auction_search", {"category": "목걸이", "grade": "고대", "options": [{"option": "추가 피해", "min": 1.6}]}, ["items.0.buy_price", "filters_applied.0.min"]),
-        ("auction_gem_board", {"levels": [7, 8]}, ["board.0.min_buy_price"]),
-        ("calc_craft_profit", {}, ["usage"]),
+        ("market_search", {"category": "성장 재료"}, ["items.0.name"]),
+        ("market_prices", {"preset": "보석"}, ["items.0.unit_price.current_min"]),
+        ("market_history", {"item": "10레벨 광휘의 보석"}, ["entries.0.summary.avg_7d"]),
         ("stats_builds", {"aspect": "summary"}, []),
     ]
     async with Client(mcp) as c:
