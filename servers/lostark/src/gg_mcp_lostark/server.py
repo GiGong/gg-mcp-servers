@@ -39,7 +39,8 @@ Read-only Lost Ark (KR) data from the official Lost Ark Open API.
 Coverage
   - Characters: profile, gear, engravings, gems, skills, ark passive, ark grid,
     roster (other characters on the same account)
-  - Market (거래소): materials and life-skill goods, current prices, 14-day history
+  - Market (거래소): growth materials, gems, infusion scrolls, engraving books
+    and more, with current prices and 14-day history
   - Build statistics over a locally collected sample
 
 How to work
@@ -47,6 +48,8 @@ How to work
     with character_detail: pick sections, narrow with match=[...], and choose
     detail='brief' | 'standard' | 'full'. Detail calls reuse the cached
     character, so they cost no API quota.
+  - For prices, use market_prices with exact names or a preset. Use
+    market_search to browse a category or when the exact name is unknown.
   - The API allows 100 requests per minute. Prefer cached data; pass
     refresh=true only when the user needs the latest state. Responses with
     game data carry `cache.age_sec`, and most have `quota.remaining`.
@@ -62,8 +65,8 @@ Terms
     available. Say so when asked; do not fill them in from older knowledge.
 
 How to read the responses
-  - Market prices are per bundle (`bundle_count`, often 100 for materials).
-    Use `unit_price` for per-item comparisons.
+  - Market prices are per bundle (`bundle_count`, 1 to 100). Use `unit_price`
+    for per-item comparisons.
   - Item level and combat power come from the character profile.
   - stats_builds uses names the operator collected, not an official ranking.
     Always report its sample size.
@@ -203,15 +206,15 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
     @mcp.tool(annotations=READ_ONLY)
     async def market_search(
         category: Annotated[
-            str | None,
+            str | int | None,
             Field(
-                description="Category name or code, e.g. '강화 재료', '재련 재료', '생활', "
-                "'벌목 전리품', 50000. Omit to list categories."
+                description="Category name or code, e.g. '성장 재료', '아크 그리드 재료', '보석', "
+                "'주문서', '각인서', 50000. Omit to list categories."
             ),
         ] = None,
         query: Annotated[str | None, Field(description="Substring of the item name")] = None,
         grade: Annotated[str | None, Field(description="e.g. 희귀, 영웅, 전설, 유물")] = None,
-        tier: Annotated[int | None, Field(description="Item tier, 2-4", ge=1, le=4)] = None,
+        tier: Annotated[int | None, Field(description="Item tier, 2-4", ge=2, le=4)] = None,
         character_class: Annotated[str | None, Field(description="Class filter, e.g. 소서리스")] = None,
         sort: Annotated[
             Literal["GRADE", "YDAY_AVG_PRICE", "RECENT_PRICE", "CURRENT_MIN_PRICE"],
@@ -235,26 +238,31 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
             refresh=refresh,
         )
 
-    @mcp.tool(annotations=READ_ONLY)
+    @mcp.tool(
+        annotations=READ_ONLY,
+        description=(
+            "Current prices for named items or a preset group, with per-unit prices. "
+            f"Presets: {', '.join(market.presets()) or 'none'}."
+        ),
+    )
     async def market_prices(
         items: Annotated[
             list[str] | None,
-            Field(description="Exact item names, e.g. ['아비도스 목재', '운명의 파괴석']. Max 20."),
+            Field(description="Exact item names, e.g. ['10레벨 광휘의 보석', '루멘테르 융화 재료']. Max 20."),
         ] = None,
         preset: Annotated[
             str | None,
-            Field(description="Saved search from data/market_presets.toml. Omit both to list presets."),
+            Field(description="Preset name. Omit both arguments to list presets with descriptions."),
         ] = None,
         refresh: Refresh = False,
     ) -> dict[str, Any]:
-        """Current prices for named items or a preset group, with per-unit prices."""
         return await run(market.prices, items=items, preset=preset, refresh=refresh)
 
     @mcp.tool(annotations=READ_ONLY)
     async def market_history(
-        item: Annotated[str, Field(description="Exact item name or numeric item id")],
+        item: Annotated[str | int, Field(description="Exact item name or numeric item id")],
         category: Annotated[
-            str | None, Field(description="Optional category hint to speed up the name look-up")
+            str | int | None, Field(description="Optional category hint to speed up the name look-up")
         ] = None,
         refresh: Refresh = False,
     ) -> dict[str, Any]:

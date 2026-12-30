@@ -1,11 +1,10 @@
 #!/usr/bin/env python
 """Regression test for response parsing. No credentials, no network.
 
-Runs every service against recorded API responses in fixtures/ (character
-names, classes, skills, levels and other identifying values replaced with
-test values; large sections trimmed) and checks the
-behaviour found against the live API: label-based tooltip parsing, per-bundle
-prices and null result lists.
+Runs every service against fixtures/, which copy the shape of real API
+responses but hold test values only, and checks the behaviour found against the
+live API: label-based tooltip parsing, gems listed on skills, per-bundle prices,
+null result lists and items that share a name.
 
     uv run python servers/lostark/check_parsing.py
 """
@@ -14,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime as dt
 import json
 import os
 import pathlib
@@ -73,7 +73,9 @@ class FakeClient:
 
     def __init__(self) -> None:
         self.posts: list[tuple[str, dict]] = []
+        self.extra: dict[str, list[dict]] = {}
         self.calls = 0
+        self.history: list[dict] | None = None
 
     def quota(self) -> None:
         return None
@@ -87,20 +89,17 @@ class FakeClient:
         if path.endswith("/siblings"):
             return fixture("siblings")
         if path.startswith("/markets/items/"):
-            return fixture("market_history")
+            return self.history or fixture("market_history")
         raise AssertionError(f"unexpected GET {path}")
 
     async def post(self, path: str, body: dict) -> Any:
         self.calls += 1
         self.posts.append((path, body))
         if path == "/markets/items":
-            data = fixture("market_search_logging")
-            wanted = body.get("ItemName")
-            if body.get("CategoryCode") != 90300 and body.get("CategoryCode") != 90000:
-                return {"PageNo": 1, "PageSize": 10, "TotalCount": 0, "Items": None}
-            if wanted:
-                data["Items"] = [i for i in data["Items"] if wanted in i["Name"]]
-            return data
+            rows = {**fixture("market_items"), **self.extra}.get(str(body.get("CategoryCode")), [])
+            rows = [r for r in rows if (body.get("ItemName") or "") in r["Name"]]
+            start = (body.get("PageNo", 1) - 1) * 10
+            return {"PageNo": body.get("PageNo", 1), "PageSize": 10, "TotalCount": len(rows), "Items": rows[start:start + 10] or None}
         raise AssertionError(f"unexpected POST {path}")
 
 
@@ -220,20 +219,59 @@ async def main() -> int:
     check("roster marks queried character", any(r.get("queried") for r in rows))
 
     print("== market")
-    search = await market.search(category="벌목 전리품")
-    wood = next(i for i in search["items"] if i["name"] == "목재")
-    check("bundle of 100 -> unit price", wood["bundle_count"] == 100 and wood["unit_price"]["current_min"] == wood["current_min_price"] / 100, wood)
-    row, _ = await market.find("아비도스 목재")
-    check("find by exact name across categories", row.get("name") == "아비도스 목재", row)
+    search = await market.search(category="성장 재료")
+    row = next(i for i in search["items"] if i["name"] == "테스트 성장 재료")
+    check("bundle of 100 -> unit price", row["bundle_count"] == 100 and row["unit_price"]["current_min"] == 2.0, row)
+    untraded = next(i for i in search["items"] if i["id"] == 1002)
+    check("yesterday's average of 0 is dropped", "yday_avg_price" not in untraded and "yday_avg" not in untraded["unit_price"], untraded)
+    rows, _ = await market.find("1레벨 광휘의 보석")
+    check("find by exact name across categories", [r["name"] for r in rows] == ["1레벨 광휘의 보석"], rows)
+    rows, _ = await market.find("생명의 결정")
+    check("trailing space in an API name is ignored", len(rows) == 1, rows)
+    priced = await market.prices(items=["테스트 주문서", "테스트 젬"])
+    check("same name: every trade count and grade returned", [(i["id"], i.get("trade_remain_count")) for i in priced["items"]] == [(3001, 2), (3001, 1), (3001, 0), (1002, 0), (1003, 0)], priced["items"])
+    for preset in market.presets():
+        result = await market.prices(preset=preset)
+        check(f"preset {preset} resolves to a category", result.get("preset") == preset and not result.get("error"), result)
+    blank = await market.prices(items=["", "생명의 결정"])
+    check("blank names are skipped", len(blank["items"]) == 1 and "not_found" not in blank, blank)
+    client.extra = {"250000": [{"Id": 5000 + i, "Name": f"가짜 주문서 {i}", "BundleCount": 1, "CurrentMinPrice": i + 1} for i in range(60)]}
+    crowded = MarketService(client, TtlCache(), catalog, settings.data_dir)  # type: ignore[arg-type]
+    many = await crowded.prices(preset="주문서")
+    check("a preset over the page limit says so", len(many["items"]) == 50 and "60" in many.get("truncated", ""), many.get("truncated"))
+    rows, _ = await crowded.find("가짜 주문서 5")
+    check("exact name found behind longer matches", [r["id"] for r in rows] == [5005], rows)
+    client.extra = {}
+    try:
+        await market.find("젬")
+        check("partial match stops and names only what was searched", False)
+    except LostarkError as exc:
+        check("partial match stops and names only what was searched", "(searched: 성장 재료)" in str(exc) and exc.candidates == ["테스트 젬"], (str(exc), exc.candidates))
+    board = await market.prices(preset="보석")
+    check("gem preset lists every level", len(board["items"]) == 4, board["items"])
     try:
         await market.find("없는재료")
         check("unknown item -> not_found", False)
     except LostarkError as exc:
         check("unknown item -> not_found", exc.kind == "not_found", exc.kind)
-    history = await market.history(6861013)
+    try:
+        await market.history("테스트 젬")
+        check("history of a name with several grades asks for an id", False)
+    except LostarkError as exc:
+        check("history of a name with several grades asks for an id", exc.kind == "bad_request" and [c["id"] for c in exc.candidates or []] == [1002, 1003], exc.candidates)
+    history = await market.history("테스트 주문서")
+    check("history keeps trade counts apart", [e["trade_remain_count"] for e in history["entries"]] == [0, 1], history["entries"])
+    check("days without trades stay out of the summary", history["entries"][0]["summary"]["min"] == 100 and history["entries"][0]["summary"]["days"] == 13, history["entries"][0]["summary"])
     days = history["entries"][0]["days"]
+    check("a day without trades shows no price", [d["trade_count"] for d in days if "avg_price" not in d] == [0], days)
+    today = fields.now_kst().date()
+    stats = [(0, 500.0), (1, 0.0), (2, 100.0)]
+    client.history = [{"Name": "가짜", "BundleCount": 1, "Stats": [{"Date": (today - dt.timedelta(n)).isoformat(), "AvgPrice": p, "TradeCount": 1} for n, p in stats]}]
+    recent = (await market.history(9999))["entries"][0]
+    client.history = None
+    check("today is marked partial and left out of the summary", recent["days"][-1].get("partial") is True and recent["summary"]["days"] == 1, recent)
+    check("last price and its date are the same day", (recent["summary"]["last_traded_day"], recent["summary"]["last_avg_price"]) == ((today - dt.timedelta(2)).isoformat(), 100.0), recent["summary"])
     check("history oldest first", days[0]["date"] < days[-1]["date"], (days[0]["date"], days[-1]["date"]))
-    check("history summary present", history["entries"][0].get("summary", {}).get("days", 0) >= 13)
 
     print("== stats")
     store = SnapshotStore(settings.snapshot_db)
@@ -308,6 +346,20 @@ async def main() -> int:
     # The lists a model picks from must match what the code accepts.
     params = {t.name: t.parameters["properties"] for t in listed}
     check("character_detail offers exactly the known sections", params["character_detail"]["sections"]["items"]["enum"] == list(SECTIONS), params["character_detail"]["sections"])
+    prices_tool = next(t for t in listed if t.name == "market_prices")
+    check("market_prices names its presets", all(p in (prices_tool.description or "") for p in market.presets()), prices_tool.description)
+
+    # Ids and category codes work as numbers and as strings, through the tool layer.
+    mcp, server_client = build_server(settings)
+    server_client.get, server_client.post = client.get, client.post  # type: ignore[method-assign]
+    async with Client(mcp) as c:
+        for value in (3001, "3001"):
+            called = await c.call_tool("market_history", {"item": value}, raise_on_error=False)
+            check(f"market_history takes the id as {type(value).__name__}", not called.is_error and (called.structured_content or {}).get("item_id") == 3001, called.content)
+        for value in (50000, "50000", "성장 재료"):
+            called = await c.call_tool("market_search", {"category": value}, raise_on_error=False)
+            check(f"market_search takes category {value!r}", not called.is_error and (called.structured_content or {}).get("returned") == 3, called.content)
+    await server_client.aclose()
 
     # stats_builds with nothing collected answers no_data and creates no file.
     missing = _TMP / "missing" / "snapshots.sqlite3"
