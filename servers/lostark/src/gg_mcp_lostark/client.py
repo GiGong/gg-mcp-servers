@@ -27,11 +27,11 @@ from .throttle import MinuteQuota, QuotaExhausted
 
 logger = logging.getLogger(__name__)
 
-# Read-only by construction. The two POST paths are searches; nothing the API
-# offers can change game state, but this list still names exactly what is used.
+# Read-only by construction. The POST path is a search; nothing the API offers
+# can change game state, but this list still names exactly what is used.
 _GET_PREFIXES = ("/characters/", "/armories/characters/", "/markets/items/")
-_GET_EXACT = {"/markets/options", "/auctions/options"}
-_POST_EXACT = {"/markets/items", "/auctions/items"}
+_GET_EXACT = {"/markets/options"}
+_POST_EXACT = {"/markets/items"}
 
 # During maintenance the API answers 503. Stop calling for this long.
 MAINTENANCE_BACKOFF_SEC = 60.0
@@ -234,7 +234,7 @@ class LostarkClient:
             if status in (400, 404, 415):
                 raise LostarkError(
                     "The Lost Ark API rejected the request. Check the search parameters "
-                    "(category codes and option codes must come from the options catalog).",
+                    "(category codes must come from the options catalog).",
                     kind="bad_request",
                     http_status=status,
                     path=path,

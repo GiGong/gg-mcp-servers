@@ -12,17 +12,15 @@ import sqlite3
 from typing import Annotated, Any, Literal
 
 from fastmcp import FastMCP
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from mcp_common import build_auth, serve
 
 from .armory import ArmoryService
-from .auction import AuctionService
 from .cache import TtlCache
 from .catalog import Catalog
 from .client import LostarkClient, LostarkError
 from .config import Settings, load_settings
-from .craft import CraftService
 from .logging_setup import setup_logging
 from .market import MarketService
 from .snapshots import SnapshotStore
@@ -42,8 +40,7 @@ Coverage
   - Characters: profile, gear, accessories, engravings, gems, cards, skills,
     ark passive, ark grid, roster (other characters on the same account)
   - Market (거래소): materials and life-skill goods, current prices, 14-day history
-  - Auction house (경매장): gems, accessories, bracelets, ability stones
-  - Crafting profit, and build statistics over a locally collected sample
+  - Build statistics over a locally collected sample
 
 How to work
   - Start with character_overview (about 2 KB). Then read only what you need
@@ -57,13 +54,9 @@ How to work
 How to read the responses
   - Market prices are per bundle (`bundle_count`, often 100 for materials).
     Use `unit_price` for per-item comparisons.
-  - 광휘 gems are character-bound and never on the auction house; tradeable
-    tier-4 gems are 겁화 (damage) and 작열 (cooldown).
   - Item level and combat power come from the character profile.
   - stats_builds uses names the operator collected, not an official ranking.
     Always report its sample size.
-  - Recipe quantities, crafting fees and the market fee are not in the API.
-    calc_craft_profit reports which of them were assumed or unverified; say so.
   - There is no guild, ranking or character-search API.
   - On failure a tool returns `error: true` with `kind` (not_found,
     rate_limited, maintenance, bad_request, ...). Report it; do not invent data.
@@ -108,28 +101,12 @@ Refresh = Annotated[
 CharacterName = Annotated[str, Field(description="Exact character name, e.g. 홍길동")]
 
 
-class AuctionOptionFilter(BaseModel):
-    option: str = Field(
-        description="Option name as shown by auction_options(kind='etc_options'), "
-        "e.g. '추가 피해' or '연마 효과 > 추가 피해' when ambiguous"
-    )
-    min: float | None = Field(default=None, description="Minimum displayed value, e.g. 1.6 for 1.60%")
-    max: float | None = Field(default=None, description="Maximum displayed value")
-
-
-class CraftInput(BaseModel):
-    name: str = Field(description="Exact market item name")
-    qty: float = Field(description="Quantity consumed per craft", gt=0)
-
-
 def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
     client = LostarkClient(settings)
     cache = TtlCache()
     catalog = Catalog(client, cache)
     armory = ArmoryService(client, cache)
     market = MarketService(client, cache, catalog, settings.data_dir)
-    auction = AuctionService(client, cache, catalog)
-    craft = CraftService(market, settings.data_dir)
 
     async def run(factory, *args, **kwargs) -> dict[str, Any]:
         """Turn failures into structured results and attach the quota state."""
@@ -275,154 +252,6 @@ def build_server(settings: Settings) -> tuple[FastMCP, LostarkClient]:
     ) -> dict[str, Any]:
         """14 days of daily average price and trade count for a market item, oldest first."""
         return await run(market.history, item, category=category, refresh=refresh)
-
-    # ---------------- auction house ----------------
-
-    @mcp.tool(annotations=READ_ONLY)
-    async def auction_search(
-        category: Annotated[
-            str,
-            Field(
-                description="Category name or code: 보석, 목걸이, 귀걸이, 반지, 팔찌, "
-                "어빌리티 스톤, 무기, 투구, ... (see auction_options)"
-            ),
-        ],
-        query: Annotated[
-            str | None, Field(description="Substring of the item name, e.g. '7레벨 겁화'")
-        ] = None,
-        grade: Annotated[str | None, Field(description="e.g. 유물, 고대")] = None,
-        tier: Annotated[int | None, Field(description="Item tier", ge=1, le=4)] = 4,
-        quality_min: Annotated[int | None, Field(description="Minimum quality, 0-100", ge=0, le=100)] = None,
-        item_level_min: Annotated[int | None, Field(description="Minimum equip level")] = None,
-        item_level_max: Annotated[int | None, Field(description="Maximum equip level")] = None,
-        upgrade_level: Annotated[int | None, Field(description="Polish/upgrade level filter")] = None,
-        trade_allow_count: Annotated[int | None, Field(description="Remaining trade count filter")] = None,
-        character_class: Annotated[str | None, Field(description="Class, needed with skill")] = None,
-        options: Annotated[
-            list[AuctionOptionFilter] | None,
-            Field(description="Option filters by name and displayed value; codes are resolved here"),
-        ] = None,
-        skill: Annotated[
-            str | None, Field(description="Gem search: the skill the gem must target")
-        ] = None,
-        skill_effect: Annotated[
-            str | None,
-            Field(description="Gem effect: '피해 증가' (겁화) or '재사용 대기시간 감소' (작열). "
-            "Inferred from query when it names the gem kind."),
-        ] = None,
-        sort: Annotated[
-            Literal["BIDSTART_PRICE", "BUY_PRICE", "EXPIREDATE", "ITEM_GRADE", "ITEM_LEVEL", "ITEM_QUALITY"],
-            Field(description="Sort key"),
-        ] = "BUY_PRICE",
-        order: Annotated[Literal["ASC", "DESC"], Field(description="Sort order")] = "ASC",
-        pages: Annotated[int, Field(description="Pages of 10 to fetch (1 call each)", ge=1, le=5)] = 1,
-        buyout_only: Annotated[bool, Field(description="Hide bid-only listings")] = True,
-        refresh: Refresh = False,
-    ) -> dict[str, Any]:
-        """Search current auction listings. Option names and values are converted to API codes."""
-        return await run(
-            auction.search,
-            category=category,
-            query=query,
-            grade=grade,
-            tier=tier,
-            quality_min=quality_min,
-            item_level_min=item_level_min,
-            item_level_max=item_level_max,
-            upgrade_level=upgrade_level,
-            trade_allow_count=trade_allow_count,
-            character_class=character_class,
-            options=[o.model_dump() for o in options or []],
-            skill=skill,
-            skill_effect=skill_effect,
-            sort=sort,
-            order=order,
-            pages=pages,
-            buyout_only=buyout_only,
-            refresh=refresh,
-        )
-
-    @mcp.tool(annotations=READ_ONLY)
-    async def auction_gem_board(
-        levels: Annotated[
-            list[int], Field(description="Gem levels to price", min_length=1, max_length=10)
-        ] = [6, 7, 8, 9, 10],  # noqa: B006 - pydantic copies defaults
-        kinds: Annotated[
-            list[str], Field(description="Gem kinds: 겁화, 작열 (tier 4); 멸화, 홍염 (tier 3)")
-        ] = ["겁화", "작열"],  # noqa: B006
-        tier: Annotated[int, Field(description="Gem tier", ge=3, le=4)] = 4,
-        character_class: Annotated[str | None, Field(description="Class, needed with skill")] = None,
-        skill: Annotated[
-            str | None, Field(description="Price gems for this skill only (prices differ by skill)")
-        ] = None,
-        refresh: Refresh = False,
-    ) -> dict[str, Any]:
-        """Lowest buyout price per gem level and kind. One API call per level x kind (max 20)."""
-        return await run(
-            auction.gem_board,
-            levels=levels,
-            kinds=kinds,
-            tier=tier,
-            character_class=character_class,
-            skill=skill,
-            refresh=refresh,
-        )
-
-    @mcp.tool(annotations=READ_ONLY)
-    async def auction_options(
-        kind: Annotated[
-            Literal["categories", "etc_options", "skills"],
-            Field(description="categories, etc_options (accessory/bracelet/stone filters), or skills"),
-        ] = "categories",
-        query: Annotated[str | None, Field(description="Substring filter on option or skill names")] = None,
-        category: Annotated[
-            str | None, Field(description="etc_options: only options usable in this category")
-        ] = None,
-        character_class: Annotated[str | None, Field(description="skills: class filter")] = None,
-    ) -> dict[str, Any]:
-        """Browse what auction_search accepts: categories, option names and values, skills."""
-        return await run(
-            auction.options, kind=kind, query=query, category=category, character_class=character_class
-        )
-
-    # ---------------- calculations ----------------
-
-    @mcp.tool(annotations=READ_ONLY)
-    async def calc_craft_profit(
-        recipe: Annotated[
-            str | None,
-            Field(description="Recipe name from data/recipes.toml. Omit everything to list recipes."),
-        ] = None,
-        output_item: Annotated[str | None, Field(description="Crafted item (exact market name)")] = None,
-        output_qty: Annotated[float | None, Field(description="Items produced per craft", gt=0)] = None,
-        inputs: Annotated[
-            list[CraftInput] | None, Field(description="Materials consumed per craft")
-        ] = None,
-        craft_gold: Annotated[float | None, Field(description="Gold fee per craft", ge=0)] = None,
-        craft_seconds: Annotated[float | None, Field(description="Craft time per run", gt=0)] = None,
-        crafts: Annotated[int, Field(description="Number of crafts to total", ge=1)] = 1,
-        sell_fee_rate: Annotated[
-            float | None, Field(description="Market sale fee as a fraction; default from data/fees.toml", ge=0, lt=1)
-        ] = None,
-        refresh: Refresh = False,
-    ) -> dict[str, Any]:
-        """Profit of crafting at current market prices.
-
-        Compares crafting against buying the materials and against selling your
-        own materials instead. Inline values override the recipe file.
-        """
-        return await run(
-            craft.profit,
-            recipe=recipe,
-            output_item=output_item,
-            output_qty=output_qty,
-            inputs=[i.model_dump() for i in inputs] if inputs is not None else None,
-            craft_gold=craft_gold,
-            craft_seconds=craft_seconds,
-            crafts=crafts,
-            sell_fee_rate=sell_fee_rate,
-            refresh=refresh,
-        )
 
     # ---------------- statistics ----------------
 

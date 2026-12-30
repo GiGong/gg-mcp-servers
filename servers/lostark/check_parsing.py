@@ -5,7 +5,7 @@ Runs every service against recorded API responses in fixtures/ (character
 names, classes, skills, levels and other identifying values replaced with
 test values; large sections trimmed) and checks the
 behaviour found against the live API: label-based tooltip parsing, per-bundle
-prices, null result lists, option value codes and the both-bounds rule.
+prices and null result lists.
 
     uv run python servers/lostark/check_parsing.py
 """
@@ -17,7 +17,6 @@ import dataclasses
 import json
 import os
 import pathlib
-import re
 import sqlite3
 import sys
 import tempfile
@@ -42,12 +41,10 @@ os.environ.update(
 
 from gg_mcp_lostark import fields, tooltip  # noqa: E402
 from gg_mcp_lostark.armory import MAX_RESPONSE_CHARS, SECTIONS, Armory, ArmoryService  # noqa: E402
-from gg_mcp_lostark.auction import AuctionService  # noqa: E402
 from gg_mcp_lostark.cache import TtlCache  # noqa: E402
 from gg_mcp_lostark.catalog import Catalog  # noqa: E402
 from gg_mcp_lostark.client import LostarkError  # noqa: E402
 from gg_mcp_lostark.config import load_settings  # noqa: E402
-from gg_mcp_lostark.craft import CraftService  # noqa: E402
 from gg_mcp_lostark.market import MarketService  # noqa: E402
 from gg_mcp_lostark.server import build_server  # noqa: E402
 from gg_mcp_lostark.snapshots import SnapshotStore  # noqa: E402
@@ -85,8 +82,6 @@ class FakeClient:
         self.calls += 1
         if path == "/markets/options":
             return fixture("market_options")
-        if path == "/auctions/options":
-            return fixture("auction_options")
         if path.startswith("/armories/characters/"):
             return fixture("armory") if "%ED%85%8C%EC%8A%A4%ED%8A%B8" in path else None
         if path.endswith("/siblings"):
@@ -106,10 +101,6 @@ class FakeClient:
             if wanted:
                 data["Items"] = [i for i in data["Items"] if wanted in i["Name"]]
             return data
-        if path == "/auctions/items":
-            if body.get("CategoryCode") == 210000:
-                return fixture("auction_gems")
-            return {"PageNo": 1, "PageSize": 10, "TotalCount": 0, "Items": None}
         raise AssertionError(f"unexpected POST {path}")
 
 
@@ -130,13 +121,10 @@ async def main() -> int:
     catalog = Catalog(client, cache)  # type: ignore[arg-type]
     armory_svc = ArmoryService(client, cache)  # type: ignore[arg-type]
     market = MarketService(client, cache, catalog, settings.data_dir)  # type: ignore[arg-type]
-    auction = AuctionService(client, cache, catalog)  # type: ignore[arg-type]
-    craft = CraftService(market, settings.data_dir)
 
     print("== fields / tooltip")
     check("clean strips tags and entities", fields.clean("<FONT COLOR='#fff'>A&amp;B</FONT><BR>C") == "A&B\nC")
     check("num parses thousands separators", fields.num("1,234.56") == 1234.56)
-    check("naive KST timestamp gets +09:00", fields.kst_from_naive("2026-01-05T12:34:56.789") == "2026-01-05T12:34:56+09:00")
     check("tooltip parser survives junk", tooltip.parse("not json")[0].type == "Text" and tooltip.parse(None) == [])
 
     print("== armory")
@@ -225,55 +213,6 @@ async def main() -> int:
     days = history["entries"][0]["days"]
     check("history oldest first", days[0]["date"] < days[-1]["date"], (days[0]["date"], days[-1]["date"]))
     check("history summary present", history["entries"][0].get("summary", {}).get("days", 0) >= 13)
-
-    print("== auction")
-    gem_page = await auction.search(category="보석", query="겁화", buyout_only=False)
-    first = gem_page["items"][0]
-    check("gem level from name, not Level", first.get("gem_level") and "item_level" not in first, first)
-    with_buyout = await auction.search(category="보석", buyout_only=True)
-    check(
-        "buyout_only drops null BuyPrice and says so",
-        all(i.get("buy_price") for i in with_buyout["items"])
-        and any("bid-only" in n for n in with_buyout.get("notices", [])),
-        with_buyout.get("notices"),
-    )
-    empty = await auction.search(category="목걸이")
-    check("Items null -> empty list", empty.get("returned") == 0 and empty.get("total_count") == 0, empty)
-
-    neck_cat = await catalog.auction_category("목걸이")
-    opt = await catalog.resolve_etc_option("적에게 주는 피해", neck_cat)
-    check("tooltip wording resolves to catalog option", opt.name == "적에게 주는 피해 증가", opt.name)
-    check("display 1.20% -> code 120", Catalog.encode_value(opt, 1.2, "min") == 120)
-    check("min rounds up to the next shown value", Catalog.encode_value(opt, 1.21, "min") == 140)
-    check("max rounds down", Catalog.encode_value(opt, 1.19, "max") == 115)
-    try:
-        await catalog.resolve_etc_option("공격력 %", neck_cat)
-        check("earring-only option rejected for necklace", False)
-    except LostarkError as exc:
-        check("earring-only option rejected for necklace", "귀걸이" in str(exc), str(exc))
-
-    client.posts.clear()
-    await auction.search(category="목걸이", options=[{"option": "추가 피해", "min": 1.6}])
-    sent = client.posts[-1][1]["EtcOptions"][0]
-    check("min-only filter is sent with both bounds", sent.get("MinValue") == 160 and sent.get("MaxValue") is not None, sent)
-
-    print("== craft")
-    result = await craft.profit(
-        output_item="아비도스 목재",
-        output_qty=1,
-        inputs=[{"name": "목재", "qty": 10}],
-        craft_gold=1,
-        sell_fee_rate=0.05,
-    )
-    wood_unit = wood["unit_price"]["current_min"]
-    abidos_unit = row["unit_price"]["current_min"]
-    expected = round(abidos_unit * 0.95 - 10 * wood_unit - 1, 2)
-    check("craft profit arithmetic", result["per_craft"]["buy_materials_profit"] == expected, (result["per_craft"], expected))
-    try:
-        await craft.profit(recipe=None, output_item="아비도스 목재", output_qty=1, inputs=[], craft_gold=1)
-        check("incomplete recipe rejected", False)
-    except LostarkError as exc:
-        check("incomplete recipe rejected", exc.kind == "bad_request")
 
     print("== stats")
     store = SnapshotStore(settings.snapshot_db)
